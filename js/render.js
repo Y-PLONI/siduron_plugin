@@ -24,6 +24,7 @@
   }
   // Escape HTML but keep <b>/</b> bold tags coming from the data/post-processors.
   function escKeepBold(s) {
+    if (s && s.indexOf('&') < 0 && s.indexOf('<') < 0 && s.indexOf('>') < 0) return s;
     return esc(s).replace(/&lt;b&gt;/g, '<b>').replace(/&lt;\/b&gt;/g, '</b>');
   }
 

@@ -213,6 +213,8 @@ body { overflow: hidden; -webkit-user-select: none; user-select: none; }
 /* Lead word of each passage — larger, bold, with a little breathing room below. */
 .s-firstword { font-size: 1.32em; font-weight: 700; line-height: 1; }
 .s-seg > .s-line:first-child { margin-bottom: 8px; }
+/* A single-line passage needs no wrapper; preserve the collapsed block margins. */
+.s-seg.s-line { margin-bottom: 16px; }
 
 /* Accordions (optional / grouped content) */
 .s-optional, .s-group {

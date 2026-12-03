@@ -14,7 +14,7 @@
 (function (global) {
   'use strict';
 
-  function data() { return global.SIDDUR_DATA; }
+  function data() { return global.SIDDUR_DATA || global.SIDURON_OMER; }
 
   // text field may be String or Array<String>; arrays join with a single space.
   function joinText(t) {
@@ -198,22 +198,25 @@
   // ── Mon/Thu Torah reading ───────────────────────────────────────────────────
   // hebcal parsha english → smart-siddur slug, aligned by Torah order against
   // hebcal.parshiot (both 54 singles in the same order).
-  var _slugMap = null;
+  var _slugMaps = new WeakMap();
   function parshaSlug(upcoming) {
-    var map = data().mappings.kriah_mon_thu_mapping || {};
-    if (!_slugMap) {
-      _slugMap = {};
+    var map = data().mappings.kriah_mon_thu_mapping;
+    if (!map) return null;   // the small Omer corpus has no Torah-reading map
+    var slugMap = _slugMaps.get(map);
+    if (!slugMap) {
+      slugMap = {};
       // hebcal.parshiot (53, Bereshit…Ha'azinu) aligns by Torah order with the
       // first 53 mapping keys; the 54th (V'zot HaBerachah) is never a Mon/Thu
       // reading, so a length mismatch is fine — align over the shorter length.
       var ssKeys = Object.keys(map);
       var hp = (global.hebcal && global.hebcal.parshiot) || [];
       var len = Math.min(hp.length, ssKeys.length);
-      for (var i = 0; i < len; i++) _slugMap[hp[i].toLowerCase()] = ssKeys[i];
+      for (var i = 0; i < len; i++) slugMap[hp[i].toLowerCase()] = ssKeys[i];
+      _slugMaps.set(map, slugMap);
     }
     // upcoming.names[0] is the (collapsed-to-first) hebcal english name.
     var en = (upcoming.names && upcoming.names[0] || '').toLowerCase();
-    return _slugMap[en] || null;
+    return slugMap[en] || null;
   }
   function applyMonThuReading(segs, upcoming) {
     var slug = parshaSlug(upcoming);
