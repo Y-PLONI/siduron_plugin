@@ -16,7 +16,12 @@
 
   function data() { return global.SIDURON_SERVICES; }
   function esc(s) { return (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
-  function escKeepBold(s) { return esc(s).replace(/&lt;b&gt;/g, '<b>').replace(/&lt;\/b&gt;/g, '</b>'); }
+  function escKeepBold(s) {
+    // Most prayer lines contain no markup. Skip the five replacement passes
+    // without caching another copy of the corpus or changing bold handling.
+    if (s && s.indexOf('&') < 0 && s.indexOf('<') < 0 && s.indexOf('>') < 0) return s;
+    return esc(s).replace(/&lt;b&gt;/g, '<b>').replace(/&lt;\/b&gt;/g, '</b>');
+  }
 
   // Tags we couldn't map are logged once (dev aid) so coverage gaps surface.
   var _unknown = {};
@@ -216,22 +221,52 @@
       .replace(/\s+/g, ' ')
       .trim();
   }
-  function sectionLabel(headerText) {
-    return MINYAN_ONLY_SECTIONS[plain(headerText)] || null;
+  // Source segments are immutable while resident. Weak keys let the loader
+  // release their classifications together with an evicted corpus. Keep only
+  // small flags/labels, never a second, normalized copy of the prayer text.
+  var minyanTypes = new WeakMap(), minyanPlans = new WeakMap();
+  var headerInfo = new WeakMap(), avinuBlocks = new WeakMap(), avinuLines = new WeakMap();
+  var KADDISH_LABEL = 1, KADDISH_OPEN = 2, KADDISH_CONT = 4, BARCHU = 8, CHAZAN = 16;
+  function classifyMinyan(s, txt) {
+    return (s.kind === 'instruction' && txt.length <= 60 && KADDISH_LABEL_RE.test(txt) ? KADDISH_LABEL : 0) |
+      (KADDISH_OPEN_RE.test(txt) ? KADDISH_OPEN : 0) |
+      (KADDISH_CONT_RE.test(txt) ? KADDISH_CONT : 0) |
+      (txt.length <= BARCHU_MAX_LEN && BARCHU_RE.test(txt) ? BARCHU : 0) |
+      (CHAZAN_LINE_RE.test(txt) ? CHAZAN : 0);
+  }
+  function infoForHeader(s) {
+    var info = headerInfo.get(s);
+    if (!info) {
+      var txt = plain(s.text);
+      info = { label: MINYAN_ONLY_SECTIONS[txt] || null,
+        avinu: txt === AM_HEADER, minyan: classifyMinyan(s, txt) };
+      headerInfo.set(s, info);
+    }
+    return info;
+  }
+  function minyanType(s) {
+    if (s.kind === 'header') return infoForHeader(s).minyan;
+    var type = minyanTypes.get(s);
+    if (type === undefined) {
+      type = classifyMinyan(s, plain(s.text));
+      minyanTypes.set(s, type);
+    }
+    return type;
   }
 
   // Mark every segment that may only be said with a מניין.
-  // Returns { drop: bool[], note: (string|null)[] } — note[i] holds the label for
+  // Returns a byte mask and sparse notes — note[i] holds the label for
   // the first dropped segment of each run (the one that gets the muted line).
   function markMinyanOnly(segs) {
-    var drop = [], note = [], i, sectionSkip = null, inKaddish = false;
-    for (i = 0; i < segs.length; i++) { drop.push(false); note.push(null); }
+    var cached = minyanPlans.get(segs);
+    if (cached) return cached;
+    var drop = new Uint8Array(segs.length), note = {}, i, sectionSkip = null, inKaddish = false;
 
     for (i = 0; i < segs.length; i++) {
-      var s = segs[i], txt = plain(s.text);
+      var s = segs[i];
 
       if (s.kind === 'header') {
-        var lbl = sectionLabel(s.text);
+        var lbl = infoForHeader(s).label;
         inKaddish = false;
         if (lbl) {
           // A new minyan-only section: note it only when it opens a fresh run,
@@ -246,28 +281,29 @@
       }
       if (sectionSkip !== null) { drop[i] = true; continue; }
 
-      if (s.kind === 'instruction' && KADDISH_LABEL_RE.test(txt) && txt.length <= 60) {
+      var type = minyanType(s);
+      if (type & KADDISH_LABEL) {
         drop[i] = true; inKaddish = true;
         note[i] = 'קדיש';
         continue;
       }
-      if (KADDISH_OPEN_RE.test(txt)) {
+      if (type & KADDISH_OPEN) {
         drop[i] = true;
         if (!inKaddish) note[i] = 'קדיש';
         inKaddish = true;
         continue;
       }
-      if (inKaddish && KADDISH_CONT_RE.test(txt)) { drop[i] = true; continue; }
+      if (inKaddish && (type & KADDISH_CONT)) { drop[i] = true; continue; }
       inKaddish = false;
 
-      if (txt.length <= BARCHU_MAX_LEN && BARCHU_RE.test(txt)) {
+      if (type & BARCHU) {
         drop[i] = true; note[i] = 'ברכו'; continue;
       }
       // A PRAYER LINE said by the חזן or answered by the ציבור, with the role
       // inline ("וחוזר החזן: ה' אלהיכם אמת"). Rubric-only markers ("חזן:",
       // "קהל ואחריו שליח הציבור:") are left to the pass below, so a marker whose
       // text stays (e.g. inside סליחות) keeps its heading.
-      if (s.kind !== 'header' && s.kind !== 'instruction' && CHAZAN_LINE_RE.test(txt)) {
+      if (s.kind !== 'header' && s.kind !== 'instruction' && (type & CHAZAN)) {
         drop[i] = true;
         continue;
       }
@@ -277,13 +313,15 @@
     // line it introduces; drop it when that line is dropped.
     for (i = segs.length - 2; i >= 0; i--) {
       if (drop[i] || segs[i].kind !== 'instruction') continue;
-      if (drop[i + 1] && CHAZAN_LINE_RE.test(plain(segs[i].text))) drop[i] = true;
+      if (drop[i + 1] && (minyanType(segs[i]) & CHAZAN)) drop[i] = true;
     }
     // Notes deliberately stay on their own segment: the renderer collects them
     // per dropped run, and each note is announced only if THAT segment's cond
     // applies today (moving a note elsewhere would announce e.g. הפטרה של תשעה
     // באב on an ordinary Monday).
-    return { drop: drop, note: note };
+    var plan = { drop: drop, note: note };
+    minyanPlans.set(segs, plan);
+    return plan;
   }
 
   // Mirrors render.js: wrap the first visible word so it can be enlarged,
@@ -308,9 +346,21 @@
     return out.join('');
   }
 
+  // Most Shabbat/Sfard source segments contain only one line. Put the block
+  // and line classes on the same element instead of keeping an empty wrapper;
+  // the first-word span and all text/formatting remain exactly the same.
+  function renderPrayerText(text) {
+    var t = String(text == null ? '' : text).trim();
+    if (t && t.indexOf('\n') < 0) {
+      return '<div class="s-seg s-line">' + wrapFirstWord(escKeepBold(t)) + '</div>';
+    }
+    return '<div class="s-seg">' + renderTextBlock(text, true) + '</div>';
+  }
+
   function has(nusach, service) {
     var d = data();
-    return !!(d && d[nusach] && d[nusach][service] && d[nusach][service].length);
+    return !!dataKey('weekday', nusach, service) ||
+      !!(d && d[nusach] && d[nusach][service] && d[nusach][service].length);
   }
 
   /* ────────────── אבינו מלכנו ──────────────
@@ -322,14 +372,42 @@
    *     ומנחה), או ביום כיפור (בלוק kipur). לא בערבית, ולא במנחה של ערב שבת.
    *   • מוצגת גרסה אחת בלבד (הראשונה שתנאי הכותרת שלה מתקיימים).
    *   • "חדש עלינו"/"כתבנו" — בעשי"ת בלבד; "ברך עלינו"/"זכרנו" — בתענית בלבד.
-   * Returns { skip: bool[], force: bool[] } — force = line decided here, ignore its cond. */
+   * Returns byte masks { skip, force } — force = line decided here, ignore its cond. */
   var AM_HEADER = 'אבינו מלכנו';
   var AM_ONLY_AYT_RE = /^אבינו מלכנו (?:חדש עלינו|כתבנו)/;
   var AM_ONLY_FAST_RE = /^אבינו מלכנו (?:ברך עלינו|זכרנו)/;
   function noTach(cond) { return (cond || []).filter(function (t) { return !/tachanun/i.test(t); }); }
+  // Cache only the static block boundaries and wording alternatives. Whether
+  // a block is said, its conditions and the chosen variant remain day-specific.
+  function blocksForAvinu(segs) {
+    var blocks = avinuBlocks.get(segs);
+    if (blocks) return blocks;
+    blocks = [];
+    for (var i = 0; i < segs.length; i++) {
+      if (segs[i].kind !== 'header' || !infoForHeader(segs[i]).avinu) continue;
+      var j = i + 1;
+      while (j < segs.length && segs[j].kind !== 'header') j++;
+      blocks.push({ start: i, end: j, kipur: (segs[i].cond || []).indexOf('avinu_malkenu_kipur') >= 0 });
+      i = j - 1;
+    }
+    avinuBlocks.set(segs, blocks);
+    return blocks;
+  }
+  function infoForAvinu(s) {
+    var info = avinuLines.get(s);
+    if (!info) {
+      var t = plain(s.text);
+      info = { variant: AM_ONLY_AYT_RE.test(t) ? 1 : (AM_ONLY_FAST_RE.test(t) ? 2 : 0),
+        cond: noTach(s.cond) };
+      avinuLines.set(s, info);
+    }
+    return info;
+  }
   function planAvinuMalkeinu(segs, hasF, service) {
-    var skip = [], force = [], i, n = segs.length;
-    for (i = 0; i < n; i++) { skip.push(false); force.push(false); }
+    var blocks = blocksForAvinu(segs);
+    // No Avinu Malkeinu in this corpus: avoid two arrays sized to the prayer.
+    if (!blocks.length) return { skip: [], force: [] };
+    var skip = new Uint8Array(segs.length), force = new Uint8Array(segs.length);
     var inAyt = hasF('aseret_yemei_teshuva');
     var allowed = service !== 'arvit' &&
       (hasF('avinu_malkeinu_ayt') || hasF('avinu_malkeinu_fast'));
@@ -337,27 +415,21 @@
     // (הנעילה מחוץ לסידור היומי), בכל הנוסחים.
     if (service === 'mincha' && (hasF('day_friday') || hasF('yom_kippur'))) allowed = false;
     var chosen = false;
-    i = 0;
-    while (i < n) {
-      if (!(segs[i].kind === 'header' && plain(segs[i].text) === AM_HEADER)) { i++; continue; }
-      var j = i + 1;
-      while (j < n && segs[j].kind !== 'header') j++;
-      var cond = segs[i].cond || [];
-      var isKipur = cond.indexOf('avinu_malkenu_kipur') >= 0;
-      // The corpus gates the block on תחנון (shacharitTachanun…) as a stand-in for
-      // "a day אבינו מלכנו is said"; that decision is made above from the calendar,
-      // so ignore those tags — on ערב יוה"כ שחל בשישי there is no תחנון, yet
-      // אבינו מלכנו is said in שחרית.
-      var ok = ((isKipur && service !== 'mincha') || allowed) && !chosen && condPasses(noTach(cond), hasF);
-      for (var k = i; k < j; k++) {
+    for (var i = 0; i < blocks.length; i++) {
+      var b = blocks[i];
+      // Ignore the source's stand-in tachanun tags: the calendar above decides
+      // when Avinu Malkeinu is said, including Erev Yom Kippur on a Friday.
+      var ok = ((b.kipur && service !== 'mincha') || allowed) && !chosen &&
+        condPasses(infoForAvinu(segs[b.start]).cond, hasF);
+      for (var k = b.start; k < b.end; k++) {
         if (!ok) { skip[k] = true; continue; }
-        var t = plain(segs[k].text);
-        if (AM_ONLY_AYT_RE.test(t)) { force[k] = true; if (!inAyt) skip[k] = true; }
-        else if (AM_ONLY_FAST_RE.test(t)) { force[k] = true; if (inAyt) skip[k] = true; }
-        else { force[k] = true; if (!condPasses(noTach(segs[k].cond), hasF)) skip[k] = true; }
+        var line = infoForAvinu(segs[k]);
+        force[k] = true;
+        if (line.variant === 1) { if (!inAyt) skip[k] = true; }
+        else if (line.variant === 2) { if (inAyt) skip[k] = true; }
+        else if (!condPasses(line.cond, hasF)) skip[k] = true;
       }
       if (ok) chosen = true;
-      i = j;
     }
     return { skip: skip, force: force };
   }
@@ -419,7 +491,7 @@
       } else if (s.kind === 'special' || s.kind === 'winter' || s.kind === 'summer') {
         out.push('<div class="s-special">' + renderTextBlock(s.text) + '</div>');
       } else {
-        out.push('<div class="s-seg">' + renderTextBlock(s.text, true) + '</div>');
+        out.push(renderPrayerText(s.text));
       }
     }
     flushMinyanNote();
@@ -433,11 +505,14 @@
   var BAHAB_KEYS = [['selichot_bahab_sheni_kama', 'bahabSheniKama'],
                     ['selichot_bahab_chamishi', 'bahabChamishi'],
                     ['selichot_bahab_sheni_batra', 'bahabSheniBatra']];
-  var _bahabCache = {};
+  var _bahabCache = new WeakMap(), _withBahabCache = new WeakMap();
   function bahabSegs(nusach) {
-    if (_bahabCache[nusach]) return _bahabCache[nusach];
+    if (global.SIDURON_BAHAB && global.SIDURON_BAHAB[nusach]) return global.SIDURON_BAHAB[nusach];
     var sd = global.SIDDUR_DATA, ns = sd && sd.nusach && sd.nusach[nusach], out = [];
-    if (ns) BAHAB_KEYS.forEach(function (kc) {
+    // An absent source is not a cached empty corpus: it may arrive later.
+    if (!ns) return out;
+    if (_bahabCache.has(ns)) return _bahabCache.get(ns);
+    BAHAB_KEYS.forEach(function (kc) {
       var e = ns[kc[0]];
       if (!e || !e.sections) return;
       e.sections.forEach(function (sec) {
@@ -445,18 +520,30 @@
         if (t.trim()) out.push({ kind: 'text', text: t, cond: [kc[1]] });
       });
     });
-    return (_bahabCache[nusach] = out);
+    _bahabCache.set(ns, out);
+    return out;
   }
-  function withBahab(nusach, segs) {
+  function isBahab(dayFlags) {
+    var flags = dayFlags && dayFlags.flags || [];
+    return flags.indexOf('bahab_sheni_kama') >= 0 || flags.indexOf('bahab_chamishi') >= 0 ||
+      flags.indexOf('bahab_sheni_batra') >= 0;
+  }
+  function withBahab(nusach, segs, dayFlags) {
+    if (!isBahab(dayFlags)) return segs;
     var add = bahabSegs(nusach);
     if (!add.length) return segs;
+    var cache = _withBahabCache.get(segs);
+    if (cache && cache.has(add)) return cache.get(add);
     var at = -1;
     for (var i = 0; i < segs.length; i++) {
       var c = segs[i].cond;
       if (c && c.indexOf('17tammuz') >= 0) { at = i; break; }
     }
     if (at < 0) return segs;
-    return segs.slice(0, at).concat(add, segs.slice(at));
+    var combined = segs.slice(0, at).concat(add, segs.slice(at));
+    if (!cache) { cache = new WeakMap(); _withBahabCache.set(segs, cache); }
+    cache.set(add, combined);
+    return combined;
   }
 
   // Weekday services (Tfilon) — window.SIDURON_SERVICES.
@@ -465,7 +552,7 @@
     var segs = (d && d[nusach] && d[nusach][service]);
     if (!segs || !segs.length) return null;   // caller falls back
     // פסוקי דזמרא עם טעמים (אם הוגדר) — מחליף את הקטעים בפסוקים מאוצריא.
-    if (service === 'shacharit') segs = withBahab(nusach, segs);
+    if (service === 'shacharit') segs = withBahab(nusach, segs, dayFlags);
     if (global.SiduronTeamim) segs = global.SiduronTeamim.transform(nusach, service, segs);
     return renderSegs(segs, dayFlags, service);
   }
@@ -474,7 +561,8 @@
   function shabbatData() { return global.SIDURON_SHABBAT; }
   function hasShabbat(nusach, service) {
     var d = shabbatData();
-    return !!(d && d[nusach] && d[nusach][service] && d[nusach][service].length);
+    return !!dataKey('shabbat', nusach, service) ||
+      !!(d && d[nusach] && d[nusach][service] && d[nusach][service].length);
   }
   function renderShabbat(nusach, service, dayFlags) {
     var d = shabbatData();
@@ -487,7 +575,8 @@
   function yomtovData() { return global.SIDURON_YOMTOV; }
   function hasYomtov(nusach, service) {
     var d = yomtovData();
-    return !!(d && d[nusach] && d[nusach][service] && d[nusach][service].length);
+    return !!dataKey('yomtov', nusach, service) ||
+      !!(d && d[nusach] && d[nusach][service] && d[nusach][service].length);
   }
   function renderYomtov(nusach, service, dayFlags) {
     var d = yomtovData();
@@ -527,6 +616,48 @@
     return renderSegs(global.SIDURON_SLICHOT.ashkenaz[id], dayFlags);
   }
 
+  // Availability is metadata, distinct from whether the text is resident.
+  // This keeps routing and restore correct before loading the selected prayer.
+  function dataKey(kind, nusach, id) {
+    var key = kind + '/' + nusach + '/' + id;
+    return global.SiduronData && global.SiduronData.has(key) ? key : null;
+  }
+  function requiredData(nusach, serviceId, dayFlags, route) {
+    var flags = dayFlags && dayFlags.flags || [];
+    function flag(name) { return flags.indexOf(name) >= 0; }
+    if (!route) {
+      var main = serviceId === 'shacharit' || serviceId === 'mincha' || serviceId === 'maariv';
+      var holiday = (flag('pesach') || flag('shavuot') || flag('sukkot') ||
+        flag('shemini_atzeret') || flag('simchat_torah')) &&
+        !flag('chol_hamoed_pesach') && !flag('chol_hamoed_sukkot');
+      route = { weekday: main ? (serviceId === 'maariv' ? 'arvit' : serviceId) : null,
+        shabbat: main && flag('shabbat') ? serviceId : null,
+        yomtov: main && holiday ? serviceId : null };
+    }
+    if (!global.SiduronData) {
+      if (serviceId === 'slichot') return ['slichot'];
+      return route.yomtov || route.shabbat ? ['shabbat'] : [];
+    }
+    var key, keys = [];
+    if (serviceId === 'extras') return keys;
+    if (serviceId === 'slichot') {
+      key = dataKey('slichot', nusach, slichotKey(nusach, dayFlags));
+    } else if (route.yomtov && hasYomtov(nusach, route.yomtov)) {
+      key = dataKey('yomtov', nusach, route.yomtov);
+    } else if (route.shabbat && hasShabbat(nusach, route.shabbat)) {
+      key = dataKey('shabbat', nusach, route.shabbat);
+    } else if (route.weekday && has(nusach, route.weekday)) {
+      key = dataKey('weekday', nusach, route.weekday);
+      if (route.weekday === 'shacharit' && isBahab(dayFlags) && global.SiduronData.has('bahab/' + nusach)) {
+        keys.push('bahab/' + nusach);
+      }
+    } else {
+      key = serviceId === 'omer' ? 'omer' : 'fallback';
+    }
+    if (key) keys.unshift(key);
+    return keys;
+  }
+
   /* ────────────── טעינה עצלה של קבצי הנתונים הגדולים ──────────────
    * data/shabbat-data.js (שבת + יום טוב: SIDURON_SHABBAT ו-SIDURON_YOMTOV, אותו קובץ)
    * ו-data/slichot-data.js (SIDURON_SLICHOT) לא נטענים ב-index.html: רק כשתפילה שצריכה
@@ -540,8 +671,12 @@
   };
   var LAZY_TIMEOUT_MS = 30000;
   var lazyLoads = {};
-  function dataLoaded(key) { return !!(LAZY[key] && global[LAZY[key].glob]); }
+  function dataLoaded(key) {
+    if (global.SiduronData) return global.SiduronData.loaded(key);
+    return !!(LAZY[key] && global[LAZY[key].glob]);
+  }
   function loadData(key) {
+    if (global.SiduronData) return global.SiduronData.load(key);
     var spec = LAZY[key];
     if (!spec) return Promise.reject(new Error('unknown data file: ' + key));
     if (dataLoaded(key)) return Promise.resolve();          // already there (or inlined by a harness)
@@ -577,6 +712,8 @@
     render: render, has: has,
     renderSlichot: renderSlichot, hasSlichot: hasSlichot, slichotId: slichotId, slichotKey: slichotKey,
     loadData: loadData, dataLoaded: dataLoaded,
+    dataKey: dataKey, requiredData: requiredData,
+    retainData: function (keys) { if (global.SiduronData) global.SiduronData.retain(keys); },
     renderShabbat: renderShabbat, hasShabbat: hasShabbat,
     renderYomtov: renderYomtov, hasYomtov: hasYomtov,
     _evalTag: evalTag,

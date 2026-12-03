@@ -1,8 +1,8 @@
 /* teamim.js — הצגת פסוקי דזמרא עם טעמי המקרא.
  *
  * הפסוקים נשלפים מספריית אוצריא עצמה (library.getBookContent, הרשאה
- * library.content.read) ולא מוטמעים בתוסף. לכל ספר נקראים כל קטעי הטקסט פעם
- * אחת, מפוענחים לפרקים ופסוקים, ורק הפסוקים הנדרשים נשמרים במטמון באחסון
+ * library.content.read) ולא מוטמעים בתוסף. הספרים מפוענחים בהדרגה עד שנמצאו
+ * הפסוקים הנדרשים, ורק הפסוקים האלה נשמרים במטמון באחסון
  * התוסף — כך שבפתיחות הבאות אין קריאות נוספות.
  *
  * ממשק:
@@ -20,19 +20,43 @@
 (function (global) {
   'use strict';
 
-  // V2: מ-V1 נשמרו פסוקים עם שמות הקודש לפי הגדרת אוצריא (בלי rawDivineNames).
-  var CACHE_KEY = 'teamimCacheV2';
+  // The mapping fingerprint invalidates stored verses when the requested text changes.
+  // Source titles and rawDivineNames are part of this contract; the SDK does not
+  // expose a source revision through the existing content permission.
+  var CACHE_KEY = 'teamimCacheV3';
   // Keys of earlier cache formats, now orphaned — dropped once on the first load.
-  var LEGACY_CACHE_KEYS = ['teamimCacheV1', 'teamimCache'];
+  var LEGACY_CACHE_KEYS = ['teamimCacheV2', 'teamimCacheV1', 'teamimCache'];
   var CHUNK = 5000;
   var MAX_CHUNKS = 600;              // רשת ביטחון מפני לולאה אינסופית
+  var MAX_LINE = 65536, MAX_VERSE = 8192, MAX_CACHE = 1048576;
 
-  var enabled = false;
-  var cache = {};                    // 'ספר|פרק|פסוק' -> טקסט מנוקה
-  var cacheLoaded = false;           // loadCache was started
-  var cacheReady = false;            // …and the stored cache has been read
-  var bookState = {};                // ספר -> 'loading' | 'done' | 'failed'
-  var inflight = {};                 // מפתח prefetch -> Promise
+  var enabled = false, contentAllowed = true;
+  var suspended = false, epoch = 0, revision = 0;
+  var cache = Object.create(null);   // 'ספר|פרק|פסוק' -> טקסט מנוקה
+  var cacheSize = 0, cacheDirty = false;
+  var saving = false, queuedSaveToken = null;
+  var cachePromise = null, cacheReady = false;
+  var legacyRemoved = false;
+  var bookState = Object.create(null); // complete | partial | failed | denied
+  var cursors = Object.create(null); // bounded streaming state, retained across cancellation
+  var inflight = Object.create(null);
+  var work = Promise.resolve();
+  var mapping = null;
+  var transformed = new WeakMap();
+
+  function current(token) { return enabled && !suspended && token === epoch; }
+  function cancel() { epoch++; }
+
+  function remember(k, value) {
+    if (!value || value.length > MAX_VERSE) return false;
+    var old = cache[k] || '';
+    if (old === value || cacheSize - old.length + value.length > MAX_CACHE) return false;
+    cacheSize += value.length - old.length;
+    cache[k] = value;
+    cacheDirty = true;
+    revision++;
+    return true;
+  }
 
   /* ───── Otzaria helpers ───── */
   function hasOtzaria() { return typeof global.Otzaria !== 'undefined' && global.Otzaria.call; }
@@ -44,20 +68,43 @@
 
   // מחזיר true רק בטעינה הראשונה, כשבאחסון היו פסוקים — הרינדור הראשון של
   // התפילה קדם לה ולכן הוצג בלי טעמים.
-  async function loadCache() {
-    if (cacheLoaded) return false;
-    cacheLoaded = true;
-    removeLegacyCaches();                     // not awaited — housekeeping only
-    var v = await call('storage.get', { key: CACHE_KEY });
-    if (v && typeof v === 'object') cache = v;
-    else if (typeof v === 'string') { try { cache = JSON.parse(v) || {}; } catch (e) { cache = {}; } }
-    cacheReady = true;
-    return Object.keys(cache).length > 0;
+  function loadCache(token) {
+    if (cacheReady) return Promise.resolve(false);
+    if (cachePromise) return cachePromise;
+    if (!current(token)) return Promise.resolve(false);
+    cachePromise = (async function () {
+      var v = await call('storage.get', { key: CACHE_KEY });
+      if (typeof v === 'string') {
+        try { v = v.length <= MAX_CACHE * 2 ? JSON.parse(v) : null; } catch (e) { v = null; }
+      }
+      var info = mappingInfo(), changed = false, wasDirty = cacheDirty, valid = true;
+      if (v && v.version === 3 && v.map === info.id && v.verses && typeof v.verses === 'object') {
+        // Iterate our allowlist, never arbitrary keys supplied by storage.
+        Object.keys(info.wanted).forEach(function (k) {
+          if (Object.prototype.hasOwnProperty.call(v.verses, k)) {
+            var value = v.verses[k];
+            if (typeof value !== 'string' || !value || value.length > MAX_VERSE) valid = false;
+            else if (remember(k, value)) changed = true;
+          }
+        });
+        Object.keys(info.books).forEach(function (b) {
+          var state = v.books && v.books[b];
+          if (state === 'partial' && valid) bookState[b] = state;
+          if (state === 'complete' && info.books[b].every(function (k) { return !!cache[k]; })) bookState[b] = state;
+        });
+      }
+      cacheDirty = wasDirty;                  // reading valid storage is not a write
+      cacheReady = true;
+      if (current(token)) removeLegacyCaches();
+      return changed;
+    })();
+    return cachePromise;
   }
   // Fire-and-forget storage.remove of the orphaned keys; any failure (no such key,
   // host not ready, an older host) is swallowed — the data is just dead weight.
   function removeLegacyCaches() {
-    if (!hasOtzaria()) return;
+    if (!hasOtzaria() || suspended || !enabled || legacyRemoved) return;
+    legacyRemoved = true;
     LEGACY_CACHE_KEYS.forEach(function (k) {
       try {
         var p = global.Otzaria.call('storage.remove', { key: k });
@@ -68,12 +115,30 @@
   // Fire-and-forget; never an unhandled rejection (the SDK rejects every call
   // before plugin.boot). A failure only costs a re-read of the books next time.
   function saveCache() {
-    if (!hasOtzaria()) return;
+    if (!hasOtzaria() || !enabled || suspended || !cacheDirty) return;
+    // An older partial snapshot must never finish after a newer complete one.
+    // Keep at most one write in flight and coalesce intervening changes into
+    // one latest snapshot, only while its requesting view is still active.
+    if (saving) { queuedSaveToken = epoch; return; }
+    var states = Object.create(null), snapshot = Object.create(null);
+    Object.keys(cache).forEach(function (k) { snapshot[k] = cache[k]; });
+    Object.keys(bookState).forEach(function (b) {
+      if (bookState[b] === 'complete' || bookState[b] === 'partial') states[b] = bookState[b];
+    });
+    cacheDirty = false;
+    saving = true;
+    function finish(ok) {
+      saving = false;
+      if (!ok) cacheDirty = true;
+      var token = queuedSaveToken;
+      queuedSaveToken = null;
+      if (token !== null && current(token)) saveCache();
+    }
     try {
-      Promise.resolve(global.Otzaria.call('storage.set', { key: CACHE_KEY, value: cache })).then(function (r) {
-        if (r && r.success === false && global.console) console.warn('[siduron] teamim cache not saved:', r.error);
-      }, function (e) { if (global.console) console.warn('[siduron] teamim cache not saved:', e && e.message || e); });
-    } catch (e) { if (global.console) console.warn('[siduron] teamim cache not saved:', e && e.message || e); }
+      Promise.resolve(global.Otzaria.call('storage.set', {
+        key: CACHE_KEY, value: { version: 3, map: mappingInfo().id, verses: snapshot, books: states }
+      })).then(function (r) { finish(!!r && r.success !== false); }, function () { finish(false); });
+    } catch (e) { finish(false); }
   }
 
   /* ───── מספרים עבריים (גימטריה) ───── */
@@ -104,44 +169,80 @@
 
   /* ───── פענוח טקסט ספר → פרקים ופסוקים ───── */
   var CH_RE = /^\s*(?:<h2[^>]*>)?\s*פרק\s+([א-ת"'׳״]+)\s*(?:<\/h2>)?\s*$/;
+  function parseLine(title, line, wanted, cursor) {
+    var m = CH_RE.exec(line);
+    if (m) { cursor.chapter = gematria(m[1]); cursor.ord = 0; return 0; }
+    if (!cursor.chapter || /^\s*<h\d/.test(line) || !line.trim()) return 0;
+    cursor.ord++;
+    var vm = /^\s*\(([א-ת"'׳״]{1,5})\)/.exec(line);
+    var verse = vm ? gematria(vm[1]) : cursor.ord;
+    var ck = title + '|' + cursor.chapter + '|' + verse;
+    // Most verses in a book are not used. Avoid HTML, ketiv/qere and whitespace
+    // cleaning altogether for those lines.
+    if (wanted && !wanted[ck]) return 0;
+    var cleaned = cleanVerse(line);
+    if (!cleaned || cleaned.length > MAX_VERSE) return 0;
+    remember(ck, cleaned);
+    return 1;
+  }
   function parseBook(title, text, wanted) {
     var lines = text.split(/\r?\n/);
-    var chapter = 0, ord = 0, count = 0;
+    var cursor = { chapter: 0, ord: 0 }, count = 0;
     for (var i = 0; i < lines.length; i++) {
-      var line = lines[i];
-      var m = CH_RE.exec(line);
-      if (m) { chapter = gematria(m[1]); ord = 0; continue; }
-      if (!chapter) continue;
-      if (/^\s*<h\d/.test(line) || !line.trim()) continue;
-      ord++;
-      var vm = /^\s*\(([א-ת"'׳״]{1,5})\)/.exec(line);
-      var verse = vm ? gematria(vm[1]) : ord;
-      var cleaned = cleanVerse(line);
-      if (!cleaned) continue;
-      var ck = title + '|' + chapter + '|' + verse;
-      if (wanted && !wanted[ck]) continue;       // שומרים במטמון רק את מה שנדרש
-      cache[ck] = cleaned;
-      count++;
+      count += parseLine(title, lines[i], wanted, cursor);
     }
     return count;
   }
 
-  /* ───── קריאת ספר שלם מאוצריא ───── */
-  async function readWholeBook(title) {
-    var text = '', offset = 0;
-    for (var i = 0; i < MAX_CHUNKS; i++) {
+  function complete(keys) { return keys.every(function (k) { return !!cache[k]; }); }
+
+  /* Consume one RPC at a time. Only the unfinished line survives an RPC, and
+   * the cursor can resume after suspend without re-reading the book's prefix. */
+  async function readVerses(title, token) {
+    var info = mappingInfo(), keys = info.books[title], wanted = info.wanted;
+    var c = cursors[title] || (cursors[title] = { chapter: 0, ord: 0, pending: '', offset: 0, chunks: 0 });
+    while (c.chunks < MAX_CHUNKS) {
+      if (complete(keys)) { delete cursors[title]; return 'complete'; }
+      if (!current(token) || !contentAllowed) return 'cancelled';
       // `bookId` is the book's title, as the host resolves it. The sturdier
       // `bookUid` ('id:N' / 'path:…') would have to come from library.listBooks /
       // library.findBook, which needs the extra `library.books.read` permission —
       // not requested, to keep this plugin's permission list short.
-      var chunk = await call('library.getBookContent', { bookId: title, offset: offset, limit: CHUNK, rawDivineNames: true });
-      if (chunk && typeof chunk === 'object') chunk = chunk.content || chunk.text || '';
-      if (typeof chunk !== 'string' || !chunk.length) break;
-      text += chunk;
-      offset += chunk.length;                  // offset ביחידות UTF-16, כמו length של מחרוזת JS
-      if (chunk.length < CHUNK) break;
+      var response;
+      try {
+        response = hasOtzaria() && await global.Otzaria.call('library.getBookContent', {
+          bookId: title, offset: c.offset, limit: CHUNK, rawDivineNames: true
+        });
+      } catch (e) { response = { success: false, error: String(e && e.message || e) }; }
+      if (!response || !response.success) {
+        delete cursors[title];
+        return /permission|denied/i.test(String(response && JSON.stringify(response.error))) ? 'denied' : 'failed';
+      }
+      var chunk = response.data;
+      if (chunk && typeof chunk === 'object') {
+        chunk = typeof chunk.content === 'string' ? chunk.content : chunk.text;
+      }
+      if (typeof chunk !== 'string') { delete cursors[title]; return 'failed'; }
+      var eof = chunk.length < CHUNK;
+      c.offset += chunk.length;                // UTF-16 units, exactly as requested by the SDK
+      c.chunks++;
+      var buffer = c.pending + chunk, from = 0, end;
+      while ((end = buffer.indexOf('\n', from)) >= 0) {
+        if (end - from > MAX_LINE) { delete cursors[title]; return 'failed'; }
+        var matched = parseLine(title, buffer.slice(from, end).replace(/\r$/, ''), wanted, c);
+        from = end + 1;
+        if (matched && complete(keys)) { delete cursors[title]; return 'complete'; }
+      }
+      c.pending = buffer.slice(from);
+      if (c.pending.length > MAX_LINE) { delete cursors[title]; return 'failed'; }
+      if (eof) {
+        if (c.pending) parseLine(title, c.pending.replace(/\r$/, ''), wanted, c);
+        delete cursors[title];
+        return complete(keys) ? 'complete' : 'partial';
+      }
     }
-    return text;
+    delete cursors[title];
+    return 'failed';                         // limit reached is not a successful EOF
   }
 
   /* ───── מיפוי: רשימת הפסוקים הנדרשת ───── */
@@ -168,45 +269,78 @@
   }
   function key(v) { return v.book + '|' + v.chapter + '|' + v.verse; }
 
+  // Compiled once from our small, immutable mapping. No repeated reference
+  // expansion on every render, spinner query or prefetch.
+  function mappingInfo() {
+    if (mapping) return mapping;
+    var map = global.SIDURON_TEAMIM_MAP || {}, raw = JSON.stringify(map), hash = 2166136261;
+    for (var i = 0; i < raw.length; i++) { hash ^= raw.charCodeAt(i); hash = Math.imul(hash, 16777619); }
+    var wanted = Object.create(null), books = Object.create(null), services = Object.create(null);
+    Object.keys(map).forEach(function (nusach) {
+      if (nusach === 'regions') return;
+      Object.keys(map[nusach]).forEach(function (service) {
+        var refs = neededVerses(entriesFor(nusach, service)), unique = Object.create(null), keys = [];
+        refs.forEach(function (v) {
+          var k = key(v);
+          if (!unique[k]) { unique[k] = true; keys.push(k); }
+          if (!wanted[k]) { wanted[k] = true; (books[v.book] || (books[v.book] = [])).push(k); }
+        });
+        services[nusach + '/' + service] = keys;
+      });
+    });
+    mapping = { id: (hash >>> 0).toString(16), wanted: wanted, books: books, services: services };
+    return mapping;
+  }
+
   /* ───── API ───── */
   function stripMarks(s) { return String(s || '').replace(/\u05BE/g, ' ').replace(/[\u0591-\u05C7]/g, '').replace(/\s+/g, ' ').trim(); }
 
-  async function prefetch(nusach, service) {
-    if (!enabled) return false;
+  function prefetch(nusach, service) {
+    if (!enabled || suspended) return Promise.resolve(false);
     var entries = entriesFor(nusach, service);
-    if (!entries.length) return false;
-    var k = nusach + '/' + service;
-    if (inflight[k]) return inflight[k];
-    inflight[k] = (async function () {
+    if (!entries.length) return Promise.resolve(false);
+    var k = nusach + '/' + service, token = epoch, before = revision;
+    if (inflight[k] && inflight[k].token === token) return inflight[k].promise;
+    var record = { token: token, promise: null };
+    // A new view can request the same book while an old RPC is completing.
+    // Serialize those jobs, but let obsolete queued jobs finish without I/O.
+    record.promise = work.then(async function () {
       try {
-        var fromStorage = await loadCache();
-        var need = neededVerses(entries).filter(function (v) { return !cache[key(v)]; });
-        if (!need.length) return fromStorage;
-        var wanted = {}, books = [];
-        need.forEach(function (v) { wanted[key(v)] = true; });
-        need.forEach(function (v) { if (books.indexOf(v.book) < 0) books.push(v.book); });
-        var changed = false;
+        if (!current(token)) return false;
+        await loadCache(token);
+        if (!current(token)) return revision !== before;
+        removeLegacyCaches();
+        var info = mappingInfo(), books = [];
+        (info.services[k] || []).forEach(function (ck) {
+          var b = ck.split('|')[0];
+          if (!cache[ck] && books.indexOf(b) < 0) books.push(b);
+        });
         for (var i = 0; i < books.length; i++) {
+          if (!current(token) || !contentAllowed) break;
           var b = books[i];
-          if (bookState[b] === 'failed') continue;
-          var text = await readWholeBook(b);
-          if (!text) { bookState[b] = 'failed'; continue; }
-          if (parseBook(b, text, wanted) > 0) { bookState[b] = 'done'; changed = true; }
-          else bookState[b] = 'failed';
+          // EOF with missing verses is a known partial result, not a reason to
+          // rescan the entire book after the next render. Retry is explicit.
+          if (bookState[b]) continue;
+          var state = await readVerses(b, token);
+          if (state !== 'cancelled' && current(token)) { bookState[b] = state; cacheDirty = true; }
         }
-        if (changed) saveCache();
-        return changed || fromStorage;
-      } finally { delete inflight[k]; }
-    })();
-    return inflight[k];
+        if (current(token)) saveCache();
+        return revision !== before;
+      } finally { if (inflight[k] === record) delete inflight[k]; }
+    });
+    work = record.promise.catch(function () {});
+    inflight[k] = record;
+    return record.promise;
   }
 
   // האם טעינה של השירות הזה עדיין רצה ויש בה מה להמתין לו (המטמון עוד לא נקרא, או
   // שחסרים פסוקים) — לחיווי "טוען טעמים…".
   function isLoading(nusach, service) {
-    if (!enabled || !inflight[nusach + '/' + service]) return false;
+    var record = inflight[nusach + '/' + service];
+    if (!enabled || suspended || !record || record.token !== epoch) return false;
     if (!cacheReady) return true;
-    return neededVerses(entriesFor(nusach, service)).some(function (v) { return !cache[key(v)]; });
+    if (!contentAllowed) return false;
+    return (mappingInfo().services[nusach + '/' + service] || []).some(function (k) { return !cache[k]; });
   }
 
   // פסוקי הקטע מתוך המטמון; null אם חסר פסוק כלשהו (אז נשאר הטקסט המקורי).
@@ -248,9 +382,13 @@
     if (!enabled) return segs;
     var entries = entriesFor(nusach, service);
     if (!entries.length) return segs;
+    var cached = transformed.get(segs), serviceKey = nusach + '/' + service;
+    if (cached && cached.revision === revision && cached.key === serviceKey) return cached.value;
     var region = ((global.SIDURON_TEAMIM_MAP || {}).regions || {})[nusach + '/' + service];
     var inRegion = !region;
-    return segs.map(function (s) {
+    var hasLn = entries.some(function (e) { return !!e.ln; });
+    var anyChanged = false;
+    var result = segs.map(function (s) {
       if (region && s.kind === 'header') {
         var h = stripMarks(s.text);
         if (h.indexOf(region.from) === 0) inRegion = true;
@@ -262,14 +400,14 @@
       for (var i = 0; i < entries.length; i++) {
         if (entries[i].m && plain.indexOf(entries[i].m) === 0) {
           var txt = buildLines(entries[i], s.text);
-          if (txt == null) return s;
+          if (txt == null || txt === s.text) return s;
           var copy = {}; for (var p in s) copy[p] = s[p];
           copy.text = txt;
+          anyChanged = true;
           return copy;
         }
       }
       // 2) החלפת שורה אחת בתוך קטע (ln = תחילת השורה), למשל "הודו" שבתוך קטע ברוך שאמר
-      var hasLn = entries.some(function (e) { return !!e.ln; });
       if (!hasLn) return s;
       var lines = String(s.text).split('\n'), changed = false;
       for (var li = 0; li < lines.length; li++) {
@@ -277,7 +415,7 @@
         for (var ei = 0; ei < entries.length; ei++) {
           if (entries[ei].ln && lp.indexOf(entries[ei].ln) === 0) {
             var rep = buildLines(entries[ei], lines[li]);
-            if (rep != null) { lines[li] = rep; changed = true; }
+            if (rep != null && rep !== lines[li]) { lines[li] = rep; changed = true; }
             break;
           }
         }
@@ -285,21 +423,39 @@
       if (!changed) return s;
       var copy2 = {}; for (var q in s) copy2[q] = s[q];
       copy2.text = lines.join('\n');
+      anyChanged = true;
       return copy2;
     });
+    if (!anyChanged) result = segs;
+    transformed.set(segs, { key: serviceKey, revision: revision, value: result });
+    return result;
   }
 
   global.SiduronTeamim = {
-    setEnabled: function (v) { enabled = !!v; },
+    setEnabled: function (v) { v = !!v; if (enabled !== v) { enabled = v; cancel(); } },
+    // Revocation stops the next library RPC without discarding valid verses
+    // already stored locally or changing the user's display preference.
+    setContentPermission: function (v) { v = !!v; if (contentAllowed !== v) { contentAllowed = v; cancel(); } },
+    setSuspended: function (v) { v = !!v; if (suspended !== v) { suspended = v; if (v) cancel(); } },
+    cancel: cancel,
+    version: function () { return revision; },
     isEnabled: function () { return enabled; },
-    failedBooks: function () { return Object.keys(bookState).filter(function (b) { return bookState[b] === 'failed'; }); },
-    retry: function () { bookState = {}; },
+    failedBooks: function () { return Object.keys(bookState).filter(function (b) { return bookState[b] !== 'complete'; }); },
+    retry: function () {
+      cancel();
+      Object.keys(bookState).forEach(function (b) { if (bookState[b] !== 'complete') delete bookState[b]; });
+      cursors = Object.create(null);
+    },
     isActive: function (nusach, service) { return entriesFor(nusach, service).length > 0; },
     prefetch: prefetch,
     isLoading: isLoading,
     transform: transform,
     // לבדיקות
     _cleanVerse: cleanVerse, _parseBook: parseBook, _cache: function () { return cache; },
-    _reset: function () { cache = {}; cacheLoaded = true; cacheReady = true; bookState = {}; inflight = {}; }
+    _reset: function () {
+      cancel(); cache = Object.create(null); cacheSize = 0; cacheDirty = false;
+      revision++; cacheReady = true; cachePromise = null; bookState = Object.create(null);
+      cursors = Object.create(null); inflight = Object.create(null); transformed = new WeakMap();
+    }
   };
 })(typeof window !== 'undefined' ? window : this);
