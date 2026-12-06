@@ -15,3 +15,10 @@
 /references/
 /preview.html
 /logs.txt
+
+# Canonical inputs for tools/split-data.js; the installed runtime uses chunks.
+/data/siddur-data.js
+/data/services-data.js
+/data/shabbat-data.js
+/data/slichot-data.js
+/data/extras-data.js

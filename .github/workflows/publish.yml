@@ -36,8 +36,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: בדיקת עדכניות מקטעי הנתונים
+        run: node tools/split-data.js --check
+
       # Action רשמי של אוצריא: ולידציה, קיפול ל-.otzplugin, ופרסום לחנות.
-      # אין שלב build — קבצי הנתונים (data/*.js) כבר מקומפלים ומוכנסים ל-git.
+      # מקטעי הנתונים כבר מקומפלים ומוכנסים ל-git; הבדיקה למעלה מונעת פרסום עותק מיושן.
       - name: ולידציה, קיפול ופרסום
         id: otzaria
         uses: Otzaria/otzaria-plugin-validator@v1

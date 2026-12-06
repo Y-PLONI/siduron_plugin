@@ -36,9 +36,13 @@ win.eval(`
 `);
 const calls = [];
 const handlers = {};
+// hang.method: that RPC stays pending until release() — a slow/stuck host call.
+const hang = { method: null, waiting: [] };
+function release() { hang.method = null; hang.waiting.splice(0).forEach(fn => fn()); }
 win.Otzaria = {
   call: (m, p) => {
     calls.push([m, p]);
+    if (m === hang.method) return new Promise(r => hang.waiting.push(() => r({ success: true, data: null })));
     if (m === 'calendar.getSelectedDate') return Promise.resolve({ success: true, data: '2026-04-08T00:00:00.000Z' });
     if (m === 'calendar.getDailyTimes') {
       return Promise.resolve({ success: true, data: { shkiah: '19:45', alotHaShachar: '04:30', chatzot: '12:40', _date: p && p.date } });
@@ -111,8 +115,11 @@ setTimeout(async function () {
   check('custom day: never "advanced"', S.dayAdvanced === false);
   check('custom day: header badge visible', !!doc.getElementById('hdr-custom'));
   check('custom day: badge icon is an inline SVG, not a ✕ glyph', !!doc.querySelector('#hdr-custom svg[aria-hidden="true"]') && !/[✕✖×]/.test(doc.getElementById('hdr-custom').textContent));
+  // The settings are built when their panel opens (not on every repaint).
+  doc.getElementById('btn-settings').click();
   check('custom day: date input holds it', doc.getElementById('set-date').value === '2026-12-25');
   check('custom day: "back to today" button shown', doc.getElementById('set-date-today').hidden === false);
+  doc.getElementById('backdrop').click();
   check('custom day: not saved to storage', !calls.some(c => c[0] === 'storage.set' && /date/i.test(String(c[1] && c[1].key))));
   setNow(2026, 7, 23, 20, 0);
   check('custom day never goes stale', I.liveStale(new win.Date()) === false);
@@ -141,6 +148,43 @@ setTimeout(async function () {
     handlers['plugin.suspended']();
     win.setInterval = rs; win.clearInterval = rc;
     handlers['plugin.resumed']();
+  }
+
+  console.log('\n══ חזרה לטאב לא מציירת מחדש ══');
+  {
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    setNow(2026, 7, 23, 14, 0);
+    await I.setCustomDate(null); await wait(30);
+    const p0 = doc.querySelector('#content .prayer');
+    const n0 = calls.length;
+    handlers['plugin.suspended'](); await wait(10);
+    handlers['plugin.resumed'](); await wait(60);
+    check('resume keeps the rendered prayer (selection/expanded sections survive)', !!p0 && doc.querySelector('#content .prayer') === p0);
+    check('…and reads nothing from the host for the view',
+      !calls.slice(n0).some(c => c[0] === 'calendar.getDailyTimes' || c[0] === 'settings.get'), calls.slice(n0).map(c => c[0]).join(','));
+  }
+
+  console.log('\n══ בחירת תפילה בזמן רענון איטי ══');
+  {
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    setNow(2026, 7, 23, 14, 0);
+    await I.setCustomDate(null); await wait(30);
+    const before = S.service;
+    const target = ['shacharit', 'mincha', 'maariv'].find(s => s !== before);
+    hang.method = 'settings.get';                     // the city read hangs (up to the host timeout)
+    handlers['settings.changed']({ key: 'key-selected-city', newValue: 'ירושלים' });
+    await wait(20);
+    doc.getElementById('tab-' + target).click();
+    await wait(30);
+    check('a tab picked during a slow refresh opens at once', S.service === target &&
+      doc.querySelector('#tabs [aria-selected="true"]').id === 'tab-' + target, S.service);
+    check('…and its text is shown', doc.getElementById('content').getAttribute('aria-labelledby') === 'tab-' + target &&
+      !!doc.querySelector('#content .prayer'));
+    const shown = doc.querySelector('#content .prayer');
+    release(); await wait(80);
+    check('the refresh then completes without moving the reader off the picked tab', S.service === target);
+    check('…and, the day being unchanged, does not repaint it', doc.querySelector('#content .prayer') === shown);
+    check('exactly one tab stop in the strip', doc.querySelectorAll('#tabs [role="tab"][tabindex="0"]').length === 1);
   }
 
   console.log('\n══ רענון ברקע לא מקפיץ את הקורא ══');

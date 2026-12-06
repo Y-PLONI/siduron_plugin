@@ -37,6 +37,7 @@
     liveSunset: null,           // today's שקיעה (minutes) used for that computation
     dayFlags: null,
     times: null,                // Otzaria's getDailyTimes for that day
+    timesStatus: 'unloaded',   // unloaded | available | unavailable (null is a known result)
     dayAdvanced: false,         // the day already rolled over at שקיעה (or it is the small hours before עלות השחר)
     maarivDate: null,           // the day whose entering night ערבית belongs to
     maarivFlags: null,
@@ -131,7 +132,9 @@
   // Put a loading/empty/error state (SiduronRender.stateHtml) into `el`; a [data-retry]
   // button in it runs onRetry.
   function showState(el, kind, title, opts, onRetry) {
-    if (!el) return;
+    if (!el || liveSuspended) return;
+    // A loading/error replacement is no longer the previously committed view.
+    if (el.id === 'content') renderedViewKey = '';
     el.innerHTML = window.SiduronRender.stateHtml(kind, title, Object.assign({ retry: !!onRetry }, opts));
     var b = el.querySelector('[data-retry]');
     if (b && onRetry) b.onclick = onRetry;
@@ -140,7 +143,7 @@
   /* ────────────── Otzaria SDK helpers ────────────── */
   function hasOtzaria() { return typeof window.Otzaria !== 'undefined' && window.Otzaria.call; }
   async function call(method, params) {
-    if (!hasOtzaria()) return null;
+    if (!hasOtzaria() || liveSuspended) return null;
     try { var r = await window.Otzaria.call(method, params || {}); return r && r.success ? r.data : null; }
     catch (e) { return null; }
   }
@@ -162,13 +165,43 @@
   async function storageGet(key) { var v = await call('storage.get', { key: key }); return v; }
   // Fire-and-forget, but never an unhandled rejection (the SDK rejects every call
   // before plugin.boot) — a failure is only logged, the setting stays in memory.
+  var storedValues = Object.create(null), deferredWrites = Object.create(null);
+  var storageWrites = Object.create(null);
   function storageSet(key, value) {
     if (!hasOtzaria()) return;
+    var active = storageWrites[key];
+    // One write per key may be in flight. Keep only the latest choice behind
+    // it, so an older slow RPC can never overwrite a newer preference.
+    if (active) {
+      if (active.value === value) delete deferredWrites[key];
+      else deferredWrites[key] = value;
+      return;
+    }
+    if (storedValues[key] === value) { delete deferredWrites[key]; return; }
+    deferredWrites[key] = value;
+    flushStorageWrite(key);
+  }
+  function flushStorageWrite(key) {
+    if (liveSuspended || storageWrites[key] || !hasOtzaria() ||
+        !Object.prototype.hasOwnProperty.call(deferredWrites, key)) return;
+    var value = deferredWrites[key];
+    delete deferredWrites[key];
+    if (storedValues[key] === value) return;
+    storageWrites[key] = { value: value };
+    function finish(ok, err) {
+      delete storageWrites[key];
+      if (ok) storedValues[key] = value;
+      else {
+        delete storedValues[key];
+        console.warn('[siduron] storage.set(' + key + ') failed:', err);
+      }
+      flushStorageWrite(key);
+    }
     try {
       Promise.resolve(window.Otzaria.call('storage.set', { key: key, value: value })).then(function (r) {
-        if (r && r.success === false) console.warn('[siduron] storage.set(' + key + ') failed:', r.error);
-      }, function (e) { console.warn('[siduron] storage.set(' + key + ') rejected:', e && e.message || e); });
-    } catch (e) { console.warn('[siduron] storage.set(' + key + ') threw:', e && e.message || e); }
+        finish(!r || r.success !== false, r && r.error);
+      }, function (err) { finish(false, err); });
+    } catch (e) { finish(false, e); }
   }
 
   /* ────────────── Restore state (plugin.setRestoreState) ────────────── */
@@ -183,7 +216,7 @@
   var restoredView = null;          // { service, extra } validated from plugin.boot, or null
   var lastRestoreSig = '';
   function saveRestoreState() {
-    if (!hasOtzaria() || !STATE.service) return;
+    if (!hasOtzaria() || liveSuspended || !STATE.service) return;
     var state = { schemaVersion: RESTORE_SCHEMA, service: STATE.service,
       extra: STATE.service === 'extras' ? (STATE.extra || null) : null, day: localIso(new Date()) };
     var sig = JSON.stringify(state);
@@ -231,6 +264,7 @@
   function kebab(k) { return k.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); }
   function numIn(v, lo, hi) { return typeof v === 'number' && isFinite(v) && v >= lo && v <= hi; }
   function applyTheme(theme) {
+    if (liveSuspended) { pendingTheme = theme; return; }
     if (!theme || !theme.colorScheme) return;
     var cs = theme.colorScheme, r = document.documentElement;
     function setColor(name, v) { if (typeof v === 'string' && COLOR_RE.test(v)) r.style.setProperty(name, v); }
@@ -420,21 +454,17 @@
     }
     return null;
   }
-  async function refreshLocation() {
+  async function readLocation(current) {
     var city = await call('settings.get', { key: 'key-selected-city' });
+    if (!current()) return null;
     if (typeof city !== 'string' || !city) city = null;
     var info = city ? await hostCityInfo(city) : null;
-    if (info) {
-      STATE.city = city;
-      STATE.country = typeof info.country === 'string' ? info.country : null;
-      STATE.isInIsrael = info.inIsrael;
-      return;
-    }
+    if (!current()) return null;
+    if (info) return { city: city, country: typeof info.country === 'string' ? info.country : null,
+      isInIsrael: info.inIsrael };
     var byCity = (window.SIDURON_LOCATIONS && window.SIDURON_LOCATIONS.byCity) || {};
     var country = city ? (byCity[city] || null) : null;
-    STATE.city = city;
-    STATE.country = country;
-    STATE.isInIsrael = country ? (country === ISRAEL_COUNTRY) : true;
+    return { city: city, country: country, isInIsrael: country ? country === ISRAEL_COUNTRY : true };
   }
   // Short, human label for the day-times strip, e.g. "בני ברק, ישראל".
   function locationLabel() {
@@ -520,53 +550,85 @@
   }
   function timesFor(d) { return call('calendar.getDailyTimes', { date: localIso(d) }); }
 
-  // Refreshes never overlap: each one starts after the previous finished, so a
-  // calendar/city refresh in flight can't write a stale day over the one the user
-  // just picked (setCustomDate), and the live tick can't interleave with either.
-  var refreshChain = Promise.resolve();
+  // Keep one acquisition in flight and one request for the latest state. A burst
+  // shares the same completion, and stale replies never partially update STATE.
+  var refreshRevision = 0, refreshPending = false, refreshPromise = null, refreshAcquiring = false;
+  var refreshView = false, refreshPickNow = false, refreshKeepScroll = true;
   function refreshDate() {
-    var run = refreshChain.then(doRefreshDate);
-    refreshChain = run.then(null, function () {});
-    return run;
+    refreshRevision++;
+    refreshPending = true;
+    if (liveSuspended) return Promise.resolve(null);
+    if (!refreshPromise) {
+      refreshPromise = Promise.resolve().then(drainRefresh).then(function (result) {
+        refreshPromise = null;
+        // A request may arrive in the microtask between the drain returning
+        // and this completion. Keep it attached to the same waiting callers.
+        if (refreshPending && !liveSuspended) return refreshDate();
+        return result;
+      }, function (err) { refreshPromise = null; throw err; });
+    }
+    return refreshPromise;
   }
-  async function doRefreshDate() {
-    await refreshLocation();
-    var now = new Date();
-    var custom = parseIso(STATE.customDate);
+  async function drainRefresh() {
+    var committed = false;
+    while (refreshPending && !liveSuspended) {
+      refreshPending = false;
+      refreshAcquiring = true;
+      try { committed = await doRefreshDate(refreshRevision) || committed; }
+      finally { refreshAcquiring = false; }
+    }
+    if (liveSuspended || !committed) return null;
+    renderHeader();
+    renderZmanim();
+    if (refreshView) {
+      var keep = refreshKeepScroll;
+      if (refreshPickNow && !STATE.customDate) STATE.service = pickServiceByTime(STATE.times);
+      refreshView = false; refreshPickNow = false; refreshKeepScroll = true;
+      if (STATE.service) openService(STATE.service, keep);
+      else renderTabs();
+      buildSettings();
+    }
+    return STATE.dayFlags;
+  }
+  async function doRefreshDate(revision) {
+    var requestedDate = STATE.customDate;
+    function current() { return !liveSuspended && revision === refreshRevision && requestedDate === STATE.customDate; }
+    var location = await readLocation(current);
+    if (!location || !current()) return false;
+    var now = new Date(), custom = parseIso(requestedDate), date, times, civil = '', sunset = null;
     if (custom) {
-      STATE.date = custom;
-      STATE.times = await timesFor(custom);
-      STATE.liveCivil = ''; STATE.liveSunset = null;
+      date = custom;
+      times = await timesFor(custom);
+      if (!current()) return false;
     } else {
       var today = noonOf(now);
       var t0 = await timesFor(today);
-      STATE.date = today; STATE.times = t0;
-      STATE.liveCivil = now.toDateString();
-      STATE.liveSunset = minutesOfDay(t0 && (t0.shkiah || t0.sunset || t0.seaLevelSunset));
-      // From שקיעה the halachic day is already tomorrow.
-      if (pastSunset(now, STATE.liveSunset)) {
+      if (!current()) return false;
+      date = today; times = t0; civil = now.toDateString();
+      sunset = minutesOfDay(t0 && (t0.shkiah || t0.sunset || t0.seaLevelSunset));
+      if (pastSunset(now, sunset)) {
         var tomorrow = new Date(today.getTime()); tomorrow.setDate(tomorrow.getDate() + 1);
         var t1 = await timesFor(tomorrow);
-        // Keep the two views consistent: only roll over when the day model agrees
-        // (tomorrow's שקיעה can differ by a minute or two from today's).
-        if (hostDayAdvanced(tomorrow, t1, now)) { STATE.date = tomorrow; STATE.times = t1; }
+        if (!current()) return false;
+        if (hostDayAdvanced(tomorrow, t1, now)) { date = tomorrow; times = t1; }
       }
     }
+    STATE.city = location.city; STATE.country = location.country; STATE.isInIsrael = location.isInIsrael;
+    STATE.date = date; STATE.times = times;
+    STATE.timesStatus = times && typeof times === 'object' ? 'available' : 'unavailable';
+    STATE.liveCivil = civil; STATE.liveSunset = sunset;
     setPrayerDays(now);
-    renderHeader();
-    await renderZmanim();
-    return STATE.dayFlags;
+    return true;
   }
 
   // Pick (iso 'YYYY-MM-DD') or clear (null/'') a day other than today.
-  async function setCustomDate(iso) {
-    STATE.customDate = parseIso(iso) ? iso : null;
-    await refreshDate();
-    // Back on today → open the prayer that fits the time of day again.
-    if (!STATE.customDate) STATE.service = pickServiceByTime(STATE.times);
-    renderTabs();
-    openService(STATE.service || 'shacharit');
-    buildSettings();
+  function setCustomDate(iso) {
+    var next = parseIso(iso) ? iso : null;
+    if (STATE.customDate === next && (next || !liveStale(new Date()))) return refreshPromise || Promise.resolve(STATE.dayFlags);
+    STATE.customDate = next;
+    invalidateView();
+    refreshView = true; refreshPickNow = !next; refreshKeepScroll = false;
+    return refreshDate();
   }
 
   // Today moves on by itself: at midnight, at שקיעה (the halachic day becomes
@@ -581,7 +643,7 @@
   }
   var liveBusy = false;
   function liveTick() {
-    if (liveBusy || !liveStale(new Date())) return;
+    if (liveSuspended || liveBusy || !liveStale(new Date())) return;
     liveBusy = true;
     refreshAndRerender().then(function () { liveBusy = false; }, function () { liveBusy = false; });
   }
@@ -599,11 +661,34 @@
     if (liveTimer !== null) { clearInterval(liveTimer); liveTimer = null; }
     liveBusy = false;
   }
-  function onSuspended() { liveSuspended = true; stopLive(); }
+  var lifecycleRevision = 0, pendingTheme = null, divineNameDirty = false;
+  function onSuspended() {
+    liveSuspended = true;
+    lifecycleRevision++;
+    stopLive();
+    if (kivunTimer !== null) { clearTimeout(kivunTimer); kivunTimer = null; }
+    kivunSeq++;
+    if (refreshPromise) { refreshRevision++; refreshPending = true; }
+    // Only work that suspension cancels (a pending chunk load or te'amim read)
+    // needs a repaint on resume. A finished view stays exactly as it is, so
+    // returning to the tab keeps the reader's selection and expanded sections.
+    var interrupted = !!(pendingView || pendingTeamim);
+    invalidateView();
+    if (interrupted) viewDirty = true;
+    var TZ = window.SiduronTeamim;
+    if (TZ && TZ.setSuspended) TZ.setSuspended(true);
+  }
   function onResumed() {
     liveSuspended = false;
+    var TZ = window.SiduronTeamim;
+    if (TZ && TZ.setSuspended) TZ.setSuspended(false);
+    Object.keys(deferredWrites).forEach(flushStorageWrite);
+    if (pendingTheme) { var theme = pendingTheme; pendingTheme = null; applyTheme(theme); }
+    if (!liveReady) { boot(); return; }
     startLive();
-    liveTick();                     // catch up on a שקיעה/midnight passed while hidden
+    if (divineNameDirty) { divineNameDirty = false; onHostDivineNameChanged(); }
+    if (refreshPending || liveStale(new Date())) refreshAndRerender();
+    else if (viewDirty && STATE.service) { openService(STATE.service, true); buildSettings(); }
   }
 
   // Recompute the day flags for the header/day services and for ערבית.
@@ -655,6 +740,7 @@
   }
 
   function renderHeader() {
+    if (liveSuspended) return;
     var df = STATE.dayFlags, hd = df && df.hd;
     var dateEl = document.getElementById('hdr-date');
     if (hd) {
@@ -729,11 +815,12 @@
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-6-5.3-6-10a6 6 0 0 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/></svg>' +
       '<span>' + window.SiduronRender.esc(place) + '</span></div>';
   }
-  async function renderZmanim() {
+  function renderZmanim() {
+    if (liveSuspended) return;
     var el = document.getElementById('zmanim-body');
     if (!el) return;
     var loc = renderLocationStrip();
-    var times = STATE.times || await call('calendar.getDailyTimes');
+    var times = STATE.times;
     if (!times || typeof times !== 'object') { el.innerHTML = loc + window.SiduronRender.stateHtml('empty', 'זמני היום אינם זמינים'); return; }
     var html = '';
     for (var i = 0; i < ZMAN_ORDER.length; i++) {
@@ -748,8 +835,8 @@
   /* ────────────── Service tabs + rendering ────────────── */
   // The prayer switcher is a tablist: one view (#content) shows the selected service,
   // so the buttons are tabs (aria-selected, roving tabindex, arrow keys) and #content
-  // is their tabpanel. Every openService() rebuilds the buttons, so focus that was on
-  // a tab is put back on the (new) selected one — keyboard users stay on the strip.
+  // is their tabpanel. Keep buttons while availability is unchanged, updating
+  // selection in place so focus stays on the same controls.
   function onTabKeydown(e) {
     var k = e.key;
     if (k !== 'ArrowLeft' && k !== 'ArrowRight' && k !== 'Home' && k !== 'End') return;
@@ -765,120 +852,175 @@
       next = (i + step + tabs.length) % tabs.length;
     }
     e.preventDefault();
+    tabs[next].focus();
     tabs[next].click();
   }
+  var tabAvailability = '';
   function renderTabs() {
-    var bar = document.getElementById('tabs');
-    var mini = document.getElementById('mini-tabs');   // compact copy shown while scrolled
-    var hadFocus = null;
-    [bar, mini].forEach(function (h) { if (h && h.contains(document.activeElement)) hadFocus = h; });
-    if (bar) bar.innerHTML = '';
-    if (mini) mini.innerHTML = '';
-    var hosts = [[bar, 'tab'], [mini, 'mini-tab']];
-    hosts.forEach(function (h) {
-      if (!h[0]) return;
-      h[0].setAttribute('role', 'tablist');
-      h[0].onkeydown = onTabKeydown;
-    });
-    SERVICES.forEach(function (s) {
-      if (s.showIf && !s.showIf()) return;
-      hosts.forEach(function (h) {
-        var host = h[0];
-        if (!host) return;
-        var active = STATE.service === s.id;
-        var b = document.createElement('button');
-        b.type = 'button';
-        b.id = h[1] + '-' + s.id;
-        b.className = h[1] + (active ? ' active' : '');
-        b.setAttribute('role', 'tab');
-        b.setAttribute('aria-selected', active ? 'true' : 'false');
-        b.tabIndex = active ? 0 : -1;
-        b.textContent = s.he;
-        b.onclick = function () { openService(s.id); };
-        host.appendChild(b);
-      });
-    });
+    if (liveSuspended) return;
+    var visible = SERVICES.filter(function (s) { return !s.showIf || s.showIf(); });
+    var availability = visible.map(function (s) { return s.id; }).join('|');
+    var rebuild = availability !== tabAvailability;
+    var hosts = [[document.getElementById('tabs'), 'tab'], [document.getElementById('mini-tabs'), 'mini-tab']];
     hosts.forEach(function (h) {
       var host = h[0];
       if (!host) return;
+      var hadFocus = host.contains(document.activeElement);
+      if (rebuild) {
+        host.innerHTML = '';
+        host.setAttribute('role', 'tablist');
+        host.onkeydown = onTabKeydown;
+        visible.forEach(function (s) {
+          var b = document.createElement('button');
+          b.type = 'button'; b.id = h[1] + '-' + s.id; b.className = h[1];
+          b.setAttribute('role', 'tab'); b.textContent = s.he;
+          b.onclick = function () { selectService(s.id); };
+          host.appendChild(b);
+        });
+      }
+      var anyActive = visible.some(function (s) { return STATE.service === s.id; });
+      visible.forEach(function (s, i) {
+        var b = host.children[i], active = STATE.service === s.id;
+        if (b.getAttribute('aria-selected') !== String(active)) {
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-selected', String(active));
+        }
+        // Roving tabindex: exactly one tab stop, the selected tab (or the first
+        // one while nothing is selected yet).
+        var stop = active || (!anyActive && i === 0) ? 0 : -1;
+        if (b.tabIndex !== stop) b.tabIndex = stop;
+      });
       var cur = host.querySelector('[aria-selected="true"]');
-      if (!cur && host.firstChild) host.firstChild.tabIndex = 0;    // nothing selected yet: keep the strip reachable
-      if (host === hadFocus) (cur || host.firstChild || host).focus();
+      if (rebuild && hadFocus) (cur || host.firstChild || host).focus();
     });
+    tabAvailability = availability;
     var panel = document.getElementById('content');
-    if (panel && STATE.service) panel.setAttribute('aria-labelledby', 'tab-' + STATE.service);
+    if (panel && STATE.service && panel.getAttribute('aria-labelledby') !== 'tab-' + STATE.service) {
+      panel.setAttribute('aria-labelledby', 'tab-' + STATE.service);
+    }
   }
 
   function serviceById(id) { for (var i = 0; i < SERVICES.length; i++) if (SERVICES[i].id === id) return SERVICES[i]; return null; }
 
-  // keepScroll: the same service re-rendered in place (e.g. the te'amim just
-  // arrived) — keep the reader where they are instead of jumping to the top.
-  function openService(id, keepScroll) {
+  function selectService(id) {
+    // A manual choice made during an earlier "return to today" acquisition
+    // takes precedence over that request's automatic time-of-day selection.
+    refreshPickNow = false;
+    openService(id);
+  }
+
+  var viewGeneration = 0, requestedViewKey = '', renderedViewKey = '';
+  var pendingView = null, pendingTeamim = null, viewDirty = false;
+  function invalidateView() {
+    viewGeneration++;
+    requestedViewKey = '';
+    pendingView = null; pendingTeamim = null;
+    var TZ = window.SiduronTeamim;
+    if (TZ && TZ.cancel) TZ.cancel();
+  }
+  function currentViewKey() {
+    return JSON.stringify([viewSignature(), STATE.nusach, STATE.gender, STATE.withMinyan,
+      STATE.purimDate, STATE.divineName, STATE.teamim]);
+  }
+  function ownsView(generation, key) {
+    return generation === viewGeneration && key === requestedViewKey && key === currentViewKey();
+  }
+
+  // One owner per requested view, including while a shared chunk/verse request
+  // is pending. Cache completion can populate data for future views but only the
+  // current owner may replace DOM, hide its spinner or display a retry action.
+  function openService(id, keepScroll, force) {
     var svc = serviceById(id);
-    // Fall back when the requested service isn't available today (e.g. the
-    // Omer tab on a non-Omer day, restored from saved state).
     if (!svc || (svc.showIf && !svc.showIf())) { svc = serviceById('shacharit'); keepScroll = false; }
     if (!svc) return;
     id = svc.id;
     STATE.service = id;
+    if (!svc.extras) STATE.extra = null;
+    // Hidden, or before the first day model exists (boot opens the view once
+    // it does): remember the request and paint later.
+    if (liveSuspended || !STATE.dayFlags) { viewDirty = true; return; }
+    // A background refresh may still be reading the host (each RPC can take up
+    // to the host timeout). The committed STATE stays consistent meanwhile, so
+    // the reader's choice is shown now; the refresh re-validates it afterwards
+    // and repaints only if the day it commits changes the view.
+    if (refreshPending || refreshAcquiring) refreshView = true;
+    var key = currentViewKey(), TZ = window.SiduronTeamim;
+    if (key !== requestedViewKey) { invalidateView(); requestedViewKey = key; }
+    var generation = viewGeneration;
+    var renderKey = key + '|' + (TZ && TZ.version ? TZ.version() : 0);
+    if (!force && !viewDirty && (renderedViewKey === renderKey || (pendingView && pendingView.key === key))) return;
+    viewDirty = false;
     storageSet('service', id);
+    saveRestoreState();
     renderTabs();
 
-    if (svc.extras) { renderExtrasView(keepScroll); return; }
-    STATE.extra = null;
-    saveRestoreState();
+    var contentEl = document.getElementById('content'), S = window.SiduronServices;
+    var flags = flagsForService(id), tfilonSvc = SERVICE_TO_TFILON[id];
+    var yomtovSvc = yomtovServiceKey(id, flags), shabbatSvc = shabbatServiceKey(id, flags);
+    var keys = [];
+    if (S) {
+      if (svc.extras) {
+        var E = window.SiduronExtras;
+        var extraKey = STATE.extra && E && E.dataKey && E.dataKey(STATE.extra, STATE.nusach);
+        if (extraKey) keys = [extraKey];
+      } else if (S.requiredData) {
+        keys = S.requiredData(STATE.nusach, id, flags, { weekday: tfilonSvc, yomtov: yomtovSvc, shabbat: shabbatSvc });
+      } else {
+        var lazyKey = id === 'slichot' ? 'slichot' : (yomtovSvc || shabbatSvc ? 'shabbat' : null);
+        if (lazyKey) keys = [lazyKey];
+      }
+      if (S.retainData) S.retainData(keys);
+      var missing = keys.filter(function (dataKey) { return !S.dataLoaded(dataKey); });
+      if (missing.length) { loadLazyThenOpen(svc, missing, keepScroll, generation, key); return; }
+    }
+    if (svc.extras) {
+      renderExtrasView(keepScroll);
+      renderedViewKey = renderKey;
+      return;
+    }
 
-    var contentEl = document.getElementById('content');
-    var result;
-    var showTeamimLoading = false;
+    var result, showTeamimLoading = false;
     try {
-      // Main services (שחרית/מנחה/מעריב) for all nuschaot are sourced from the
-      // Tfilon corpus on weekdays (js/services.js) and from seforim.db on
-      // Shabbat (window.SIDURON_SHABBAT). Other services (ספירת העומר) still use
-      // the smart-siddur assembler.
-      // ערבית is rendered against the flags of the night it enters (see
-      // setPrayerDays) — every other service against the day itself.
-      var flags = flagsForService(id);
-      var tfilonSvc = SERVICE_TO_TFILON[id];
-      var yomtovSvc = yomtovServiceKey(id, flags);
-      var shabbatSvc = shabbatServiceKey(id, flags);
-      var S = window.SiduronServices;
-      // קבצי נתונים גדולים שנטענים רק כשצריך (SiduronServices.loadData): אם התפילה הזו
-      // תלויה באחד מהם והוא עדיין לא כאן — מציגים "טוען…", ומרנדרים כשהגיע.
-      var lazyKey = lazyDataKey(id, yomtovSvc, shabbatSvc);
-      if (lazyKey && S && !S.dataLoaded(lazyKey)) { loadLazyThenOpen(svc, lazyKey, keepScroll); return; }
       if (id === 'slichot') {
         result = S.renderSlichot(STATE.nusach, flags);
       } else if (yomtovSvc && S && S.hasYomtov(STATE.nusach, yomtovSvc)) {
         result = S.renderYomtov(STATE.nusach, yomtovSvc, flags);
       } else if (shabbatSvc && S && S.hasShabbat(STATE.nusach, shabbatSvc)) {
         result = S.renderShabbat(STATE.nusach, shabbatSvc, flags);
-      } else if (tfilonSvc && window.SiduronServices && window.SiduronServices.has(STATE.nusach, tfilonSvc)) {
-        // טעמי המקרא לפסוקי דזמרא: טוענים ברקע מאוצריא, ומרנדרים שוב כשהפסוקים הגיעו.
-        var TZ = window.SiduronTeamim;
+      } else if (tfilonSvc && S && S.has(STATE.nusach, tfilonSvc)) {
         if (TZ && STATE.teamim && TZ.isActive(STATE.nusach, tfilonSvc)) {
-          var failedBefore = TZ.failedBooks().join('|');
-          var teamimPending = TZ.prefetch(STATE.nusach, tfilonSvc);
+          var teamimPromise = TZ.prefetch(STATE.nusach, tfilonSvc);
           showTeamimLoading = TZ.isLoading(STATE.nusach, tfilonSvc);
-          teamimPending.then(function (changed) {
-            hideTeamimLoading();
-            if (changed && STATE.teamim && STATE.service === id) openService(id, true);
-            // ההערה בהגדרות מציגה את הספרים שנכשלו — לבנות מחדש רק כשהרשימה השתנתה.
-            if (TZ.failedBooks().join('|') !== failedBefore) buildSettings();
-          }, hideTeamimLoading);
+          if (!pendingTeamim || pendingTeamim.promise !== teamimPromise || pendingTeamim.generation !== generation) {
+            var teamimWait = { promise: teamimPromise, generation: generation };
+            pendingTeamim = teamimWait;
+            teamimPromise.then(function (changed) {
+              if (pendingTeamim !== teamimWait || !ownsView(generation, key)) return;
+              pendingTeamim = null;
+              if (liveSuspended) { viewDirty = true; return; }
+              if (changed && STATE.teamim) openService(id, true, !TZ.version);
+              else hideTeamimLoading();
+              buildSettings();
+            }, function () {
+              if (pendingTeamim !== teamimWait || !ownsView(generation, key)) return;
+              pendingTeamim = null;
+              if (liveSuspended) { viewDirty = true; return; }
+              hideTeamimLoading(); buildSettings();
+            });
+          }
         }
-        result = window.SiduronServices.render(STATE.nusach, tfilonSvc, flags);
+        result = S.render(STATE.nusach, tfilonSvc, flags);
       } else {
         var templateId = svc.template(STATE.nusach);
         var segs = window.SiduronAssembler.assemble(templateId, userContext(), flags);
         result = window.SiduronRender.render(segs);
       }
     } catch (e) {
-      // The detail goes to the console; the page only says what failed.
+      renderedViewKey = '';
       console.warn('[siduron] failed to assemble the service:', e);
       showState(contentEl, 'error', 'לא ניתן היה להציג את התפילה',
         { message: 'נסו שוב, או בחרו תפילה אחרת. אם זה חוזר — הפעילו מחדש את התוסף.' },
-        function () { openService(id); });
+        function () { if (ownsView(generation, key)) openService(id, keepScroll, true); });
       return;
     }
     STATE.nav = result.nav;
@@ -888,53 +1030,47 @@
     var contentTop = keepScroll ? contentEl.scrollTop : 0;
     var readerTop = keepScroll && sc ? sc.scrollTop : 0;
     contentEl.innerHTML = '<div class="prayer' + (keepScroll ? '' : ' fade-in') + '">' + applyDivineName(result.html) + '</div>';
+    renderedViewKey = renderKey;
     contentEl.scrollTop = contentTop;
     if (sc) sc.scrollTop = readerTop;
-    // First te'amim load (books are read from Otzaria's library): say so until the
-    // verses arrive and the prayer is re-rendered with them.
     if (showTeamimLoading) {
       var ind = document.createElement('div');
-      ind.id = 'teamim-loading';
-      ind.className = 'state-inline';
+      ind.id = 'teamim-loading'; ind.className = 'state-inline';
       ind.innerHTML = window.SiduronRender.stateHtml('loading', 'טוען טעמים…');
       contentEl.insertBefore(ind, contentEl.firstChild);
     }
     renderNavList();
   }
-  // Which lazily loaded data file (see js/services.js) the service being opened is
-  // rendered from, or null. Mirrors the routing in openService.
-  function lazyDataKey(serviceId, yomtovSvc, shabbatSvc) {
-    if (serviceId === 'slichot') return 'slichot';
-    // שבת ויום טוב באותו קובץ (SIDURON_SHABBAT + SIDURON_YOMTOV): שניהם תלויים בו.
-    if (yomtovSvc || shabbatSvc) return 'shabbat';
-    return null;
-  }
-  // Load `key`, showing a loading state meanwhile, then open the same service
-  // again; a failure becomes an error state whose "נסה שוב" retries the load.
-  function loadLazyThenOpen(svc, key, keepScroll) {
-    var id = svc.id, contentEl = document.getElementById('content');
-    STATE.nav = [];
-    renderNavList();
-    setTitle(svc.he);
+  function loadLazyThenOpen(svc, keys, keepScroll, generation, key) {
+    var contentEl = document.getElementById('content');
+    STATE.nav = []; renderNavList(); setTitle(svc.he);
     showState(contentEl, 'loading', 'טוען…');
-    window.SiduronServices.loadData(key).then(function () {
-      // The reader moved on meanwhile (another tab / day): that view owns the content now.
-      if (STATE.service === id) openService(id, keepScroll);
+    var wait = { key: key, generation: generation };
+    pendingView = wait;
+    Promise.all(keys.map(function (dataKey) { return window.SiduronServices.loadData(dataKey); })).then(function () {
+      if (pendingView !== wait || !ownsView(generation, key)) return;
+      pendingView = null;
+      if (liveSuspended) { viewDirty = true; return; }
+      openService(svc.id, keepScroll, true);
     }, function (e) {
-      console.warn('[siduron] failed to load ' + key + ' data:', e);
-      if (STATE.service !== id) return;
+      if (pendingView !== wait || !ownsView(generation, key)) return;
+      pendingView = null; renderedViewKey = '';
+      if (liveSuspended) { viewDirty = true; return; }
+      console.warn('[siduron] failed to load prayer data:', e);
       showState(contentEl, 'error', 'לא ניתן היה לטעון את התפילה',
         { message: 'קובץ הנתונים לא נטען. נסו שוב; אם זה חוזר — הפעילו מחדש את התוסף.' },
-        function () { openService(id); });
+        function () { if (ownsView(generation, key)) openService(svc.id, keepScroll, true); });
     });
   }
   function hideTeamimLoading() {
+    if (liveSuspended) return;
     var ind = document.getElementById('teamim-loading');
     if (ind && ind.parentNode) ind.parentNode.removeChild(ind);
   }
 
   /* ────────────── Extras (תוספות) view ────────────── */
   function renderExtrasView(keepScroll) {
+    if (liveSuspended) { viewDirty = true; return; }
     var contentEl = document.getElementById('content');
     var sc = document.getElementById('reader-scroll');
     // keepScroll: a background re-render of the same view — stay where the reader is.
@@ -953,11 +1089,12 @@
       // Menu of extras.
       setTitle('תוספות וברכות');
       STATE.nav = [];
+      renderNavList();
       contentEl.innerHTML = '<div class="extras-menu fade-in">' + applyDivineName(window.SiduronExtras.renderMenu()) + '</div>';
       restoreScroll();
       var cards = contentEl.querySelectorAll('[data-extra]');
       for (var i = 0; i < cards.length; i++) {
-        cards[i].onclick = function () { STATE.extra = this.getAttribute('data-extra'); renderExtrasView(); };
+        cards[i].onclick = function () { STATE.extra = this.getAttribute('data-extra'); selectService('extras'); };
       }
       return;
     }
@@ -972,33 +1109,21 @@
       '<div class="prayer fade-in">' + applyDivineName(result.html) + '</div>';
     restoreScroll();
     var back = document.getElementById('extras-back');
-    if (back) back.onclick = function () { STATE.extra = null; renderExtrasView(); };
+    if (back) back.onclick = function () { STATE.extra = null; selectService('extras'); };
     renderNavList();
   }
 
   function rerender() {
+    if (liveSuspended) { viewDirty = true; return; }
     setPrayerDays(new Date());
     renderHeader();
-    renderTabs();
     if (STATE.service) openService(STATE.service);
+    else renderTabs();
   }
 
-  // Re-read date + location from Otzaria, recompute flags, and repaint
-  // everything (header, tabs, current service, zmanim, settings label).
-  // Used on both calendar.date_changed and city changes.
-  //
-  // This is a background refresh (שקיעה / midnight / עלות השחר / a city change),
-  // not navigation: the reader keeps their place. The text is re-rendered only
-  // when something it is built from changed, and then in place (keepScroll).
   function refreshAndRerender() {
-    var before = viewSignature(), customAtStart = STATE.customDate;
-    return refreshDate().then(function () {
-      // The user picked (or cleared) a day meanwhile — setCustomDate owns the repaint.
-      if (STATE.customDate !== customAtStart) return;
-      renderTabs();
-      if (STATE.service && viewSignature() !== before) openService(STATE.service, true);
-      buildSettings();
-    });
+    refreshView = true;
+    return refreshDate();
   }
   // Everything the open view is rendered from besides the user's own settings:
   // the service, whether its tab is still offered, the location, and the day
@@ -1014,10 +1139,41 @@
   }
 
   /* ────────────── Jump-to-section ────────────── */
-  function renderNavList() {
+  var navSignature = '';
+  function panelIsOpen(id) {
+    var p = document.getElementById(id);
+    return !!p && p.classList.contains('open');
+  }
+  function renderNavList(force) {
+    if (liveSuspended || (!force && !panelIsOpen('panel-nav'))) return;
+    var signature = JSON.stringify([STATE.nav, STATE.divineName]);
+    if (signature === navSignature) return;
+    navSignature = signature;
     var el = document.getElementById('nav-body');
     if (!el) return;
-    if (!STATE.nav.length) { el.innerHTML = window.SiduronRender.stateHtml('empty', 'אין קטעים'); return; }
+    var focused = document.activeElement, hadFocus = el.contains(focused);
+    var focusedAnchor = hadFocus && focused.getAttribute('data-anchor');
+    var focusedLabel = hadFocus && focused.textContent;
+    function restoreNavFocus() {
+      // Replacing a focused button otherwise sends focus to BODY, outside the
+      // modal. Never move focus that was on another control or another panel.
+      if (!hadFocus || !panelIsOpen('panel-nav')) return;
+      var items = el.querySelectorAll('.nav-item'), sameLabel = null, sameAnchor = null, exact = null;
+      for (var j = 0; j < items.length; j++) {
+        var labelMatches = items[j].textContent === focusedLabel;
+        var anchorMatches = items[j].getAttribute('data-anchor') === focusedAnchor;
+        if (labelMatches && !sameLabel) sameLabel = items[j];
+        if (anchorMatches) sameAnchor = items[j];
+        if (labelMatches && anchorMatches) exact = items[j];
+      }
+      var target = exact || sameLabel || sameAnchor || items[0] || document.querySelector('#panel-nav .panel-title');
+      if (target) target.focus();
+    }
+    if (!STATE.nav.length) {
+      el.innerHTML = window.SiduronRender.stateHtml('empty', 'אין קטעים');
+      restoreNavFocus();
+      return;
+    }
     el.innerHTML = '<div class="panel-card">' + STATE.nav.map(function (n) {
       return '<button class="nav-item" data-anchor="' + n.anchor + '">' + window.SiduronRender.esc(divineText(n.label)) + '</button>';
     }).join('') + '</div>';
@@ -1035,6 +1191,7 @@
         }
       };
     }
+    restoreNavFocus();
   }
 
   /* ────────────── Service auto-selection by time ────────────── */
@@ -1073,28 +1230,45 @@
   function buildSegment(elId, opts, current, onPick) {
     var el = document.getElementById(elId);
     if (!el) return;
-    el.innerHTML = opts.map(function (o) {
-      var sel = current === o[0];
-      return '<button type="button" class="' + (sel ? 'active' : '') +
-        '" data-val="' + o[0] + '" aria-pressed="' + sel + '">' + o[1] + '</button>';
-    }).join('');
+    var signature = JSON.stringify(opts);
+    if (el._optionsSignature !== signature) {
+      el.innerHTML = opts.map(function (o) {
+        return '<button type="button" data-val="' + o[0] + '">' + o[1] + '</button>';
+      }).join('');
+      el._optionsSignature = signature;
+    }
     el.querySelectorAll('[data-val]').forEach(function (b) {
-      b.onclick = function () { onPick(this.getAttribute('data-val')); };
+      var selected = b.getAttribute('data-val') === current;
+      b.classList.toggle('active', selected);
+      b.setAttribute('aria-pressed', String(selected));
+      b.onclick = function () {
+        var value = this.getAttribute('data-val');
+        if (value !== current) onPick(value);
+      };
     });
   }
 
-  // Build a dropdown (single-select), like DropdownSettingsTile — for long option lists.
-  // opts: array of [value, label]. onPick(value) is called on selection.
   function buildSelect(elId, opts, current, onPick) {
     var el = document.getElementById(elId);
     if (!el) return;
-    el.innerHTML = opts.map(function (o) {
-      return '<option value="' + o[0] + '"' + (current === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
-    }).join('');
-    el.onchange = function () { onPick(this.value); };
+    var signature = JSON.stringify(opts);
+    if (el._optionsSignature !== signature) {
+      el.innerHTML = opts.map(function (o) { return '<option value="' + o[0] + '">' + o[1] + '</option>'; }).join('');
+      el._optionsSignature = signature;
+    }
+    el.value = current;
+    el.onchange = function () { if (this.value !== current) onPick(this.value); };
   }
 
-  function buildSettings() {
+  var settingsSignature = '';
+  function buildSettings(force) {
+    if (liveSuspended || (!force && !panelIsOpen('panel-settings'))) return;
+    var signature = JSON.stringify([STATE.nusach, STATE.gender, STATE.purimDate, STATE.fontFamily,
+      STATE.textWidth, STATE.customDate, localIso(new Date()), STATE.city, STATE.country, STATE.platform,
+      STATE.permissions, STATE.divineName, STATE.withMinyan, STATE.teamim, STATE.fontSize,
+      window.SiduronTeamim && window.SiduronTeamim.failedBooks()]);
+    if (settingsSignature === signature) return;
+    settingsSignature = signature;
     // Nusach
     buildSegment('set-nusach', NUSACHIM.map(function (n) { return [n.id, n.he]; }), STATE.nusach,
       function (v) { STATE.nusach = v; storageSet('nusach', v); buildSettings(); rerender(); });
@@ -1106,7 +1280,7 @@
       function (v) { STATE.purimDate = v; storageSet('purimDate', v); buildSettings(); rerender(); });
     // Font family (first = default: follow Otzaria). Dropdown — long labels.
     buildSelect('set-font', FONT_CHOICES, STATE.fontFamily,
-      function (v) { STATE.fontFamily = v; storageSet('fontFamily', v); applyFont(); });
+      function (v) { STATE.fontFamily = v; storageSet('fontFamily', v); applyFont(); buildSettings(); });
     // Text width.
     buildSegment('set-width', [['600', 'צר'], ['760', 'בינוני'], ['920', 'רחב'], ['full', 'מלא']], STATE.textWidth,
       function (v) { STATE.textWidth = v; storageSet('textWidth', v); applyWidth(); buildSettings(); });
@@ -1159,7 +1333,7 @@
       if (STATE.service) openService(STATE.service);
     });
     // Toggles
-    setToggle('set-minyan', STATE.withMinyan, function (v) { STATE.withMinyan = v; storageSet('withMinyan', v); rerender(); });
+    setToggle('set-minyan', STATE.withMinyan, function (v) { STATE.withMinyan = v; storageSet('withMinyan', v); buildSettings(); rerender(); });
     // פסוקי דזמרא עם טעמים — שחרית של ימי חול בנוסח אשכנז בלבד (בשלב זה);
     // שבת ויום טוב מוצגים מ-SIDURON_SHABBAT / יום טוב, שאין להם מיפוי.
     setToggle('set-teamim', STATE.teamim, function (v) {
@@ -1201,7 +1375,11 @@
     document.documentElement.style.setProperty('--font-size-base', px + 'px');
     var v = document.getElementById('fs-val'); if (v) v.textContent = String(px);
   }
-  function changeFont(d) { applyFontSize(STATE.fontSize + d); storageSet('fontSize', STATE.fontSize); }
+  function changeFont(d) {
+    var next = Math.max(FS_MIN, Math.min(FS_MAX, STATE.fontSize + d));
+    if (next === STATE.fontSize) return;
+    applyFontSize(next); storageSet('fontSize', STATE.fontSize);
+  }
 
   /* ────────────── Font family ────────────── */
   // Built-in serif fallbacks appended so the prayer text always renders nicely.
@@ -1241,10 +1419,17 @@
   function setGrantedPermissions(granted) {
     var hadContent = !STATE.permissions || STATE.permissions.indexOf('library.content.read') >= 0;
     STATE.permissions = granted;
-    if (hadContent || granted.indexOf('library.content.read') < 0) return;
-    if (window.SiduronTeamim) window.SiduronTeamim.retry();
+    if (window.SiduronTeamim && window.SiduronTeamim.setContentPermission) {
+      window.SiduronTeamim.setContentPermission(granted.indexOf('library.content.read') >= 0);
+    }
+    if (granted.indexOf('library.content.read') < 0) hideTeamimLoading();
     buildSettings();
-    if (STATE.teamim && STATE.service) openService(STATE.service, true);
+    if (hadContent || granted.indexOf('library.content.read') < 0) return;
+    // A paused read can resume its cursor; only known failures/partial books
+    // need the explicit retry that discards their old terminal state.
+    if (window.SiduronTeamim && window.SiduronTeamim.failedBooks().length) window.SiduronTeamim.retry();
+    buildSettings();
+    if (STATE.teamim && STATE.service) openService(STATE.service, true, true);
   }
   // The SDK error's `category` ('permission', 'not_found', 'unsupported', … — see
   // the SDK README's error section), or '' for a thrown Error / string / older host
@@ -1352,13 +1537,14 @@
   var kivunSeq = 0, kivunReady = false, kivunTimer = null;
   var KIVUN_DEBOUNCE_MS = 500;
   function scheduleKivunUpdate() {
+    if (liveSuspended || !kivunReady) return;
     if (kivunTimer !== null) clearTimeout(kivunTimer);
     kivunTimer = setTimeout(function () { kivunTimer = null; updateKivunButton(); }, KIVUN_DEBOUNCE_MS);
   }
   // The button's tooltip names the missing "פתיחת תוסף אחר" grant.
   function setKivunLabel(granted) {
     var btn = document.getElementById('btn-kivun');
-    if (!btn) return;
+    if (!btn || liveSuspended) return;
     var label = !Array.isArray(granted) || granted.indexOf('plugin.open_other') >= 0
       ? KIVUN_LABEL
       : KIVUN_LABEL + ' — נדרשת הרשאה: "פתיחת תוסף אחר"';
@@ -1368,15 +1554,17 @@
   // A new grant list (plugin.permissions_changed, or a fresh app.getGrantedPermissions).
   function applyGrantedPermissions(granted) {
     if (!Array.isArray(granted)) return;
+    // An explicit permission event is newer than any outstanding resume poll.
+    kivunSeq++;
     setGrantedPermissions(granted);   // keep the shortcut/te'amim hints fresh too
     setKivunLabel(granted);
   }
   async function updateKivunButton() {
     var btn = document.getElementById('btn-kivun');
-    if (!btn || !kivunReady || !hasOtzaria()) return;
+    if (!btn || liveSuspended || !kivunReady || !hasOtzaria()) return;
     var seq = ++kivunSeq;
     var res = await Promise.all([call('plugin.listInstalled'), call('app.getGrantedPermissions')]);
-    if (seq !== kivunSeq) return;
+    if (liveSuspended || seq !== kivunSeq) return;
     var list = res[0], granted = res[1] && res[1].permissions;
     // 0.9.97+743 lists plugins as { name, version } only — no pluginId to match,
     // so such a list counts as "can't tell", not as "not installed".
@@ -1420,7 +1608,7 @@
     if (!p.contains(document.activeElement)) setTimeout(function () { if (p.classList.contains('open')) first.focus(); }, 50);
   }
   function togglePanel(panelId) {
-    var p = document.getElementById(panelId); if (!p) return;
+    var p = document.getElementById(panelId); if (!p || liveSuspended) return;
     var wasOpen = p.classList.contains('open');
     if (wasOpen) { closeAllPanels(); return; }
     var active = document.activeElement;
@@ -1469,7 +1657,7 @@
   };
   async function loadSettings() {
     // 'isInIsrael' is intentionally absent — it's derived from Otzaria's
-    // selected city (see refreshLocation), not stored as a manual preference.
+    // selected city (see readLocation), not stored as a manual preference.
     var keys = Object.keys(STORED_SETTINGS);
     // Read in parallel — one round trip instead of ten before the first paint.
     // (storageGet never rejects: call() turns a failure into null.)
@@ -1480,7 +1668,7 @@
     keys.forEach(function (k, i) {
       if (values[i] == null) return;
       var v = STORED_SETTINGS[k](values[i]);
-      if (v !== undefined) STATE[k] = v;
+      if (v !== undefined) { STATE[k] = v; storedValues[k] = values[i]; }
     });
     // Migrated font family: write the default back so the stored value stays valid.
     var fi = keys.indexOf('fontFamily');
@@ -1502,7 +1690,7 @@
       else if (legacy === true) STATE.divineName = 'yy';
       else {
         followHostDivineName = true;       // until the user picks a style of their own
-        STATE.divineName = await hostDivineNameStyle();
+        await onHostDivineNameChanged();
       }
     }
   }
@@ -1512,7 +1700,7 @@
   var HOST_HOLY_NAME_STYLE = {
     asIs: 'source', hehApostrophe: 'hashem', doubleYod: 'yy', daletDalet: 'yedovid', kufKuf: 'yy',
   };
-  var followHostDivineName = false;
+  var followHostDivineName = false, divineNamePromise = null;
   async function hostDivineNameStyle() {
     try {
       var d = await call('app.getDivineNamesDisplay');
@@ -1526,13 +1714,36 @@
   }
   // Otzaria's text-display policy changed (settings.changed 'key-text-display-policy'):
   // a plugin style the user never chose follows it.
-  async function onHostDivineNameChanged() {
-    if (!followHostDivineName) return;
-    var style = await hostDivineNameStyle();
-    if (!followHostDivineName || style === STATE.divineName) return;
-    STATE.divineName = style;
-    buildSettings();
-    if (STATE.service) openService(STATE.service, true);
+  function onHostDivineNameChanged() {
+    if (!followHostDivineName) return Promise.resolve(STATE.divineName);
+    divineNameDirty = true;
+    if (liveSuspended) return Promise.resolve(STATE.divineName);
+    if (!divineNamePromise) {
+      divineNamePromise = Promise.resolve().then(drainDivineName).then(function (style) {
+        divineNamePromise = null;
+        if (divineNameDirty && !liveSuspended && followHostDivineName) return onHostDivineNameChanged();
+        return style;
+      }, function (err) { divineNamePromise = null; throw err; });
+    }
+    return divineNamePromise;
+  }
+  async function drainDivineName() {
+    // One active host read plus the latest pending policy, shared with boot.
+    // A late answer cannot overwrite a newer event or an explicit user choice.
+    while (divineNameDirty && !liveSuspended && followHostDivineName) {
+      divineNameDirty = false;
+      var revision = lifecycleRevision;
+      var style = await hostDivineNameStyle();
+      if (!followHostDivineName) break;
+      if (liveSuspended || revision !== lifecycleRevision) { divineNameDirty = true; continue; }
+      if (divineNameDirty || style === STATE.divineName) continue;
+      STATE.divineName = style;
+      if (liveReady) {
+        buildSettings();
+        if (STATE.service) openService(STATE.service, true);
+      }
+    }
+    return STATE.divineName;
   }
   function isDivineName(v) {
     for (var i = 0; i < DIVINE_NAMES.length; i++) if (DIVINE_NAMES[i][0] === v) return true;
@@ -1543,8 +1754,8 @@
   function wireUi() {
     var kivunBtn = document.getElementById('btn-kivun'); if (kivunBtn) kivunBtn.onclick = openKivunTefila;
     document.getElementById('btn-zmanim').onclick = function () { togglePanel('panel-zmanim'); };
-    document.getElementById('btn-nav').onclick = function () { renderNavList(); togglePanel('panel-nav'); };
-    document.getElementById('btn-settings').onclick = function () { buildSettings(); togglePanel('panel-settings'); };
+    document.getElementById('btn-nav').onclick = function () { renderNavList(true); togglePanel('panel-nav'); };
+    document.getElementById('btn-settings').onclick = function () { buildSettings(true); togglePanel('panel-settings'); };
     var bd = document.getElementById('backdrop'); if (bd) bd.onclick = closeAllPanels;
     var closers = document.querySelectorAll('[data-close]');
     for (var i = 0; i < closers.length; i++) closers[i].onclick = closeAllPanels;
@@ -1592,16 +1803,33 @@
     };
   }
 
-  var standaloneLiveWired = false;
-  async function boot() {
+  var standaloneLiveWired = false, bootPromise = null, bootDirty = false;
+  function boot() {
+    if (liveSuspended) { bootDirty = true; return Promise.resolve(); }
+    if (bootPromise) return bootPromise;
+    bootDirty = false;
+    bootPromise = doBoot().then(function () {
+      bootPromise = null;
+      if (bootDirty && !liveSuspended) return boot();
+    });
+    return bootPromise;
+  }
+  async function doBoot() {
+    var revision = lifecycleRevision;
+    function stale() {
+      if (liveSuspended || revision !== lifecycleRevision) { bootDirty = true; return true; }
+      return false;
+    }
     try {
       kivunReady = true;
       updateKivunButton();          // not awaited — runs alongside the data load
       await loadSettings();
+      if (stale()) return;
       applyFontSize(STATE.fontSize);
       applyFont();
       applyWidth();
       await refreshDate();
+      if (stale()) return;
       if (!hasOtzaria()) injectDevBar();
       // Open on the prayer that fits the time of day (עלות השחר–חצות שחרית,
       // חצות–שקיעה מנחה, שקיעה–עלות השחר מעריב) whenever the host shows "now".
@@ -1614,7 +1842,6 @@
         STATE.extra = restoredView.extra;
         restoredView = null;
       } else if (isLiveDay() || !STATE.service) STATE.service = pickServiceByTime(STATE.times);
-      renderTabs();
       buildSettings();
       openService(STATE.service || 'shacharit');
       liveReady = true;
@@ -1628,6 +1855,7 @@
       }
     } catch (e) {
       console.warn('[siduron] boot failed:', e);
+      if (stale()) return;
       var contentEl = document.getElementById('content');
       showState(contentEl, 'error', 'לא ניתן היה לטעון את הסידור',
         { message: 'נסו שוב. אם זה חוזר — פתחו את התוסף מחדש.' },
@@ -1645,7 +1873,7 @@
   if (typeof window.Otzaria !== 'undefined' && window.Otzaria.on) {
     window.Otzaria.on('plugin.boot', function (payload) {
       if (payload && payload.app && payload.app.platform) STATE.platform = payload.app.platform;
-      if (payload && Array.isArray(payload.permissions)) STATE.permissions = payload.permissions;
+      if (payload && Array.isArray(payload.permissions)) setGrantedPermissions(payload.permissions);
       restoredView = parseRestoreState(payload && payload.restore);
       applyTheme(payload && payload.theme);
       boot();
@@ -1676,8 +1904,9 @@
   // Expose a tiny dev API for the standalone preview harness.
   window.SiduronApp = {
     setDate: function (iso) {
-      var d = new Date(iso);
-      STATE.date = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12, 0, 0);
+      var d = parseIso(iso);
+      if (!d) return;
+      STATE.date = d;
       rerender();
     },
     // Simulate Otzaria's selected city (no SDK in standalone) — derives the

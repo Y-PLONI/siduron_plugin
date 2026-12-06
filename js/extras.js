@@ -9,14 +9,17 @@
 (function (global) {
   'use strict';
 
-  function data() { return global.SIDDUR_EXTRAS; }
+  function data() { return global.SIDDUR_EXTRAS || (global.SIDURON_CATALOG && global.SIDURON_CATALOG.extras); }
   // Empty-state block (js/render.js stateHtml) with a plain fallback when render.js isn't loaded.
   function emptyState(title) {
     var R = global.SiduronRender;
     return R && R.stateHtml ? R.stateHtml('empty', title) : '<div class="muted center">' + esc(title) + '</div>';
   }
   function esc(s) { return (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
-  function escKeepBold(s) { return esc(s).replace(/&lt;b&gt;/g, '<b>').replace(/&lt;\/b&gt;/g, '</b>'); }
+  function escKeepBold(s) {
+    if (s && s.indexOf('&') < 0 && s.indexOf('<') < 0 && s.indexOf('>') < 0) return s;
+    return esc(s).replace(/&lt;b&gt;/g, '<b>').replace(/&lt;\/b&gt;/g, '</b>');
+  }
 
   // Map one Tfilon condition tag → boolean, given a flag-set lookup `has`.
   function evalTag(tag, has) {
@@ -64,6 +67,18 @@
     return null;
   }
 
+  // The startup catalog contains only ids/titles/categories and available
+  // nuschaot. Resolving the fallback never needs to load unrelated texts.
+  function itemNusach(item, nusach) {
+    var names = Array.isArray(item.nusachim) ? item.nusachim : Object.keys(item.nusachim);
+    return names.indexOf(nusach) >= 0 ? nusach : names.indexOf('ashkenaz') >= 0 ? 'ashkenaz' : names[0];
+  }
+  function dataKey(id, nusach) {
+    var item = findItem(id);
+    if (!item || !Array.isArray(item.nusachim)) return null;
+    return 'extras/' + id + '/' + itemNusach(item, nusach);
+  }
+
   // Mirrors render.js: wrap the first visible word so it can be enlarged,
   // keeping leading whitespace/HTML tags as a prefix to preserve tag nesting.
   function wrapFirstWord(html) {
@@ -90,8 +105,11 @@
   function renderExtra(id, nusach, dayFlags) {
     var item = findItem(id);
     if (!item) return { html: emptyState('התוספת אינה זמינה'), nav: [] };
-    var segs = item.nusachim[nusach] || item.nusachim.ashkenaz ||
-      item.nusachim[Object.keys(item.nusachim)[0]] || [];
+    var selectedNusach = itemNusach(item, nusach);
+    var texts = Array.isArray(item.nusachim)
+      ? (global.SIDURON_EXTRA_TEXT && global.SIDURON_EXTRA_TEXT[id]) || {}
+      : item.nusachim;
+    var segs = texts[selectedNusach] || [];
     var has = makeHas(dayFlags);
     var out = [], nav = [], n = 0;
 
@@ -142,6 +160,7 @@
   global.SiduronExtras = {
     renderMenu: renderMenu,
     renderExtra: renderExtra,
+    dataKey: dataKey,
     list: list,
     esc: esc,
   };
