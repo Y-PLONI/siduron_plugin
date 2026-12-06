@@ -669,8 +669,12 @@
     if (kivunTimer !== null) { clearTimeout(kivunTimer); kivunTimer = null; }
     kivunSeq++;
     if (refreshPromise) { refreshRevision++; refreshPending = true; }
+    // Only work that suspension cancels (a pending chunk load or te'amim read)
+    // needs a repaint on resume. A finished view stays exactly as it is, so
+    // returning to the tab keeps the reader's selection and expanded sections.
+    var interrupted = !!(pendingView || pendingTeamim);
     invalidateView();
-    viewDirty = true;
+    if (interrupted) viewDirty = true;
     var TZ = window.SiduronTeamim;
     if (TZ && TZ.setSuspended) TZ.setSuspended(true);
   }
@@ -874,16 +878,19 @@
           host.appendChild(b);
         });
       }
+      var anyActive = visible.some(function (s) { return STATE.service === s.id; });
       visible.forEach(function (s, i) {
         var b = host.children[i], active = STATE.service === s.id;
         if (b.getAttribute('aria-selected') !== String(active)) {
           b.classList.toggle('active', active);
           b.setAttribute('aria-selected', String(active));
-          b.tabIndex = active ? 0 : -1;
         }
+        // Roving tabindex: exactly one tab stop, the selected tab (or the first
+        // one while nothing is selected yet).
+        var stop = active || (!anyActive && i === 0) ? 0 : -1;
+        if (b.tabIndex !== stop) b.tabIndex = stop;
       });
       var cur = host.querySelector('[aria-selected="true"]');
-      if (!cur && host.firstChild) host.firstChild.tabIndex = 0;
       if (rebuild && hadFocus) (cur || host.firstChild || host).focus();
     });
     tabAvailability = availability;
@@ -929,11 +936,14 @@
     id = svc.id;
     STATE.service = id;
     if (!svc.extras) STATE.extra = null;
-    if (liveSuspended || refreshPending || refreshAcquiring) {
-      viewDirty = true;
-      if (!liveSuspended) refreshView = true;
-      return;
-    }
+    // Hidden, or before the first day model exists (boot opens the view once
+    // it does): remember the request and paint later.
+    if (liveSuspended || !STATE.dayFlags) { viewDirty = true; return; }
+    // A background refresh may still be reading the host (each RPC can take up
+    // to the host timeout). The committed STATE stays consistent meanwhile, so
+    // the reader's choice is shown now; the refresh re-validates it afterwards
+    // and repaints only if the day it commits changes the view.
+    if (refreshPending || refreshAcquiring) refreshView = true;
     var key = currentViewKey(), TZ = window.SiduronTeamim;
     if (key !== requestedViewKey) { invalidateView(); requestedViewKey = key; }
     var generation = viewGeneration;

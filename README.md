@@ -18,7 +18,9 @@
 | [vendor/hebcal.js](vendor/hebcal.js) | חבילת הדפדפן הרשמית של `@hebcal/core` (לוח עברי + זמנים, offline). חושף `window.hebcal`. |
 | [data/siddur-data.js](data/siddur-data.js) | **נוצר אוטומטית** — קורפוס שחרית/מנחה/מעריב (`window.SIDDUR_DATA`, מ-smart-siddur). |
 | [data/extras-data.js](data/extras-data.js) | **נוצר אוטומטית** — תוספות וברכות (`window.SIDDUR_EXTRAS`, מ-tfilon). |
-| [data/slichot-data.js](data/slichot-data.js) | **נוצר אוטומטית** — סליחות נוסח אשכנז (`window.SIDURON_SLICHOT`), מ-`tools/data-overrides/slichot_ashkenaz*.json`. נבחר בזמן ריצה לפי דגלי `slichot_*` (`js/calendar.js`, `SiduronServices.slichotId`); הטאב "סליחות" מופיע רק באשכנז, בימי סליחות (נקבע מהדגלים בלבד). **נטען עצלות** — לא ב-`index.html` אלא ב-`<script src>` דינמי (`SiduronServices.loadData`) כשהטאב נפתח. |
+| [data/slichot-data.js](data/slichot-data.js) | **נוצר אוטומטית** — סליחות נוסח אשכנז (`window.SIDURON_SLICHOT`), מ-`tools/data-overrides/slichot_ashkenaz*.json`. נבחר בזמן ריצה לפי דגלי `slichot_*` (`js/calendar.js`, `SiduronServices.slichotId`); הטאב "סליחות" מופיע רק באשכנז, בימי סליחות (נקבע מהדגלים בלבד). |
+| [data/catalog.js](data/catalog.js), [data/chunks/](data/chunks/) | **נוצרים אוטומטית** ע"י `tools/split-data.js` מהקורפוסים שלמעלה — קטלוג קטן (מזהי מקטעים, תוספות, נוסחים) ו-94 מקטעי נתונים, אחד לכל תפילה × נוסח (חול, שבת, יו"ט, סליחות, תוספות, עומר, בה"ב, fallback). **רק אלה נטענים בזמן ריצה**; הקורפוסים המלאים הם קלט לבנייה בלבד ומוחרגים מהחבילה (`.otzignore`). |
+| [js/data-loader.js](js/data-loader.js) | `SiduronData`: טעינת מקטע ב-`<script src>` דינמי (עובד ב-`file://`), שיתוף טעינה מקבילה, timeout + "נסה שוב", הגנה מסקריפט שהגיע באיחור, ו-LRU של עד 6 מקטעים / 3MiB (התצוגה הפעילה מוצמדת). |
 | [js/extras.js](js/extras.js) | תפריט התוספות + רינדור, עם מעריך-תנאים שממיר תגי-תנאי של tfilon ל-flags (כך שיעלה-ויבוא בברכת המזון מופיע רק בר"ח, על-הנסים רק בחנוכה/פורים וכו'). |
 | [js/calendar.js](js/calendar.js) | מנוע ה-flags ההלכתי. ניוד נאמן של `halachic_calendar_service.dart` מ-smart-siddur מעל hebcal → `flagsFor(date, ctx)`. |
 | [js/assembler.js](js/assembler.js) | הרכבת התפילה: gate של `condition_flags`/`exclude_flags` ברמת template וברמת section, רקורסיה ל-sub-templates, ו-post-processors (עומר, קרבנות, קריאת שני/חמישי, ר"ח טבת, שיר-של-יום גר"א). |
@@ -28,7 +30,7 @@
 **עיקרון:** הטקסטים נושאי-flags בלבד; אין לוגיקה הלכתית בנתונים. המנוע (hebcal) מחשב את ה-flags של היום,
 וה-assembler בורר את הקטעים שמתאימים. כך התוסף מציג בכברירת-מחדל את הנוסח הנכון, ומסתיר חלופות נדירות באקורדיון.
 
-**טעינה עצלה:** `data/shabbat-data.js` (שבת + יום טוב: `SIDURON_SHABBAT` ו-`SIDURON_YOMTOV`, 2.5MB) ו-`data/slichot-data.js` (1.3MB) אינם ב-`index.html`; `SiduronServices.loadData(key)` (`js/services.js`) טוען אותם ב-`<script src>` דינמי רק כשתפילה שצריכה אותם נפתחת (`openService` ב-`js/app.js`; כשל בטעינה = מצב שגיאה עם "נסה שוב"). קוד חדש שקורא את המשתנים האלה חייב להמתין ל-`loadData`. הבדיקה: `node tools/test-lazy.js`.
+**טעינה לפי דרישה:** `index.html` טוען רק את `data/catalog.js` ואת `js/data-loader.js`. כשתפילה נפתחת, `SiduronServices.requiredData` (`js/services.js`) קובע אילו מקטעים היא צריכה, ו-`openService` (`js/app.js`) טוען רק אותם ומציג "טוען…" בינתיים (כשל = מצב שגיאה עם "נסה שוב"). מקטע שפונה מה-LRU נטען שוב כשחוזרים אליו. קוד חדש שקורא את `SIDURON_SERVICES` / `SIDURON_SHABBAT` / `SIDURON_YOMTOV` / `SIDURON_SLICHOT` / `SIDURON_EXTRA_TEXT` / `SIDDUR_DATA` חייב לבקש את המקטע שלו דרך `requiredData` ולהמתין לטעינה, ולא להניח שהמשתנה קיים. הבדיקה: `node tools/test-lazy.js`.
 
 ## בנייה מחדש של הנתונים
 
@@ -39,7 +41,10 @@ node tools/build-data.js     # → data/siddur-data.js   (~1.9MB, מ-smart-siddu
 node tools/build-extras.js   # → data/extras-data.js   (~0.5MB, מ-tfilon)
 node tools/build-slichot.js   # → data/slichot-data.js   (~1.3MB, מ-tools/data-overrides/slichot_ashkenaz*.json)
 node tools/apply-beit-midrash.js   # תפילות כניסה/יציאה מבית המדרש → data/extras-data.js (ללא קורפוס tfilon)
+node tools/split-data.js     # → data/catalog.js + data/chunks/** — חובה אחרי כל שינוי בקורפוס
 ```
+
+**חשוב:** אחרי כל שינוי ב-`data/*-data.js` (בנייה מחדש, עיבוד-המשך, תיקון ידני) יש להריץ `node tools/split-data.js` ולהכניס ל-git גם את המקטעים — התוסף המותקן קורא רק אותם. הפלט דטרמיניסטי; `node tools/split-data.js --check` מאמת בלי לכתוב, ו-workflow הפרסום מריץ אותו ונכשל אם המקטעים לא עדכניים.
 
 **הערה:** שתי תפילות בית המדרש (`tefila_kenisa_beit_midrash`, `tefila_yetzia_beit_midrash`) אינן מ-tfilon אלא מ-`tools/data-overrides/beit_midrash.json`; `build-extras.js` קורא אותן (שדה `override`), ו-`tools/apply-beit-midrash.js` מחיל אותן idempotent על הנתונים שבריפו.
 
@@ -62,6 +67,11 @@ node tools/test-fuzz.js          # שנתיים × 3 נוסחים × 4 שירו�
 node tools/test-extras.js        # תוספות: רינדור בכל נוסח + תנאים (יעלה-ויבוא/על-הנסים)
 node tools/test-dom.js           # טעינת התוסף המלא ב-jsdom (ללא אוצריא)
 node tools/test-interactions.js  # חיווט ה-UI (נוסח/צנזור/ניווט/טאבים/תוספות)
+node tools/test-lazy.js          # טעינת מקטעים לפי דרישה, LRU, כשל/נסה שוב, השהיה, split-data --check
+node tools/test-today.js         # היום ההלכתי, תאריך ידני, השהיה/חזרה, רענון ברקע
+node tools/test-teamim.js        # פסוקי דזמרא עם טעמים: קריאה הדרגתית, מטמון, הרשאות
+node tools/test-features.js      # רגרסיות של תיקונים מדווחים (מניין, שם ה׳, כיוון תפילה…)
+node tools/test-theme.js         # ערכת הנושא של אוצריא וגופנים
 node tools/make-preview.js [YYYY-MM-DD] [nusach] [service]   # → preview.html לתצוגה בדפדפן
 ```
 

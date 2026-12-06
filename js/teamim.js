@@ -24,8 +24,11 @@
   // Source titles and rawDivineNames are part of this contract; the SDK does not
   // expose a source revision through the existing content permission.
   var CACHE_KEY = 'teamimCacheV3';
-  // Keys of earlier cache formats, now orphaned — dropped once on the first load.
-  var LEGACY_CACHE_KEYS = ['teamimCacheV2', 'teamimCacheV1', 'teamimCache'];
+  // V2 held the same cleaned verses (rawDivineNames) as a flat object; its
+  // entries are imported once, so upgrading does not re-read the books.
+  var V2_CACHE_KEY = 'teamimCacheV2';
+  // Keys of earlier cache formats, now orphaned — dropped once a V3 cache exists.
+  var LEGACY_CACHE_KEYS = [V2_CACHE_KEY, 'teamimCacheV1', 'teamimCache'];
   var CHUNK = 5000;
   var MAX_CHUNKS = 600;              // רשת ביטחון מפני לולאה אינסופית
   var MAX_LINE = 65536, MAX_VERSE = 8192, MAX_CACHE = 1048576;
@@ -37,7 +40,10 @@
   var saving = false, queuedSaveToken = null;
   var cachePromise = null, cacheReady = false;
   var legacyRemoved = false;
-  var bookState = Object.create(null); // complete | partial | failed | denied
+  // complete | partial | failed | denied. Only 'complete' is persisted: a
+  // partial book (verses missing at EOF) is not rescanned in this session, but
+  // the next session tries again, e.g. after the library itself was updated.
+  var bookState = Object.create(null);
   var cursors = Object.create(null); // bounded streaming state, retained across cancellation
   var inflight = Object.create(null);
   var work = Promise.resolve();
@@ -68,34 +74,51 @@
 
   // מחזיר true רק בטעינה הראשונה, כשבאחסון היו פסוקים — הרינדור הראשון של
   // התפילה קדם לה ולכן הוצג בלי טעמים.
+  function parseStored(v) {
+    if (typeof v === 'string') {
+      try { v = v.length <= MAX_CACHE * 2 ? JSON.parse(v) : null; } catch (e) { v = null; }
+    }
+    return v && typeof v === 'object' ? v : null;
+  }
+  // Copy allowlisted verses only (never arbitrary keys supplied by storage).
+  // Returns { changed, valid }.
+  function importVerses(verses, info) {
+    var changed = false, valid = true;
+    Object.keys(info.wanted).forEach(function (k) {
+      if (!Object.prototype.hasOwnProperty.call(verses, k)) return;
+      var value = verses[k];
+      if (typeof value !== 'string' || !value || value.length > MAX_VERSE) valid = false;
+      else if (remember(k, value)) changed = true;
+    });
+    return { changed: changed, valid: valid };
+  }
   function loadCache(token) {
     if (cacheReady) return Promise.resolve(false);
     if (cachePromise) return cachePromise;
     if (!current(token)) return Promise.resolve(false);
     cachePromise = (async function () {
-      var v = await call('storage.get', { key: CACHE_KEY });
-      if (typeof v === 'string') {
-        try { v = v.length <= MAX_CACHE * 2 ? JSON.parse(v) : null; } catch (e) { v = null; }
-      }
-      var info = mappingInfo(), changed = false, wasDirty = cacheDirty, valid = true;
-      if (v && v.version === 3 && v.map === info.id && v.verses && typeof v.verses === 'object') {
-        // Iterate our allowlist, never arbitrary keys supplied by storage.
-        Object.keys(info.wanted).forEach(function (k) {
-          if (Object.prototype.hasOwnProperty.call(v.verses, k)) {
-            var value = v.verses[k];
-            if (typeof value !== 'string' || !value || value.length > MAX_VERSE) valid = false;
-            else if (remember(k, value)) changed = true;
+      var v = parseStored(await call('storage.get', { key: CACHE_KEY }));
+      var info = mappingInfo(), changed = false, wasDirty = cacheDirty, migrated = false;
+      var hasV3 = !!(v && v.version === 3 && v.map === info.id && v.verses && typeof v.verses === 'object');
+      if (hasV3) {
+        changed = importVerses(v.verses, info).changed;
+        Object.keys(info.books).forEach(function (b) {
+          if (v.books && v.books[b] === 'complete' && info.books[b].every(function (k) { return !!cache[k]; })) {
+            bookState[b] = 'complete';
           }
         });
-        Object.keys(info.books).forEach(function (b) {
-          var state = v.books && v.books[b];
-          if (state === 'partial' && valid) bookState[b] = state;
-          if (state === 'complete' && info.books[b].every(function (k) { return !!cache[k]; })) bookState[b] = state;
-        });
+      } else {
+        // No current cache yet: carry over the verses of the previous format.
+        var old = parseStored(await call('storage.get', { key: V2_CACHE_KEY }));
+        if (old && !old.version) {
+          var r = importVerses(old, info);
+          changed = r.changed; migrated = r.changed;
+        }
       }
-      cacheDirty = wasDirty;                  // reading valid storage is not a write
+      cacheDirty = wasDirty || migrated;     // reading valid storage is not a write; a migration is
       cacheReady = true;
-      if (current(token)) removeLegacyCaches();
+      if (hasV3 && current(token)) removeLegacyCaches();
+      else if (migrated && current(token)) saveCache();
       return changed;
     })();
     return cachePromise;
@@ -123,13 +146,14 @@
     var states = Object.create(null), snapshot = Object.create(null);
     Object.keys(cache).forEach(function (k) { snapshot[k] = cache[k]; });
     Object.keys(bookState).forEach(function (b) {
-      if (bookState[b] === 'complete' || bookState[b] === 'partial') states[b] = bookState[b];
+      if (bookState[b] === 'complete') states[b] = 'complete';
     });
     cacheDirty = false;
     saving = true;
     function finish(ok) {
       saving = false;
       if (!ok) cacheDirty = true;
+      else removeLegacyCaches();             // the V3 cache now exists: older formats are dead weight
       var token = queuedSaveToken;
       queuedSaveToken = null;
       if (token !== null && current(token)) saveCache();
@@ -238,7 +262,10 @@
       if (eof) {
         if (c.pending) parseLine(title, c.pending.replace(/\r$/, ''), wanted, c);
         delete cursors[title];
-        return complete(keys) ? 'complete' : 'partial';
+        if (complete(keys)) return 'complete';
+        // Some verses found: usable but incomplete. None at all: the book (or
+        // its structure) is not what the mapping expects — a real failure.
+        return keys.some(function (k) { return !!cache[k]; }) ? 'partial' : 'failed';
       }
     }
     delete cursors[title];
@@ -309,7 +336,6 @@
         if (!current(token)) return false;
         await loadCache(token);
         if (!current(token)) return revision !== before;
-        removeLegacyCaches();
         var info = mappingInfo(), books = [];
         (info.services[k] || []).forEach(function (ck) {
           var b = ck.split('|')[0];
@@ -440,7 +466,11 @@
     cancel: cancel,
     version: function () { return revision; },
     isEnabled: function () { return enabled; },
-    failedBooks: function () { return Object.keys(bookState).filter(function (b) { return bookState[b] !== 'complete'; }); },
+    // Books that yielded no verses (read error, permission, unexpected text).
+    // A partial book still supplies most passages, so it is not reported.
+    failedBooks: function () {
+      return Object.keys(bookState).filter(function (b) { return bookState[b] === 'failed' || bookState[b] === 'denied'; });
+    },
     retry: function () {
       cancel();
       Object.keys(bookState).forEach(function (b) { if (bookState[b] !== 'complete') delete bookState[b]; });

@@ -95,6 +95,8 @@ const FULL = {
 
   console.log('\n══ reading font picker + migration ══');
   t = await boot(undefined);
+  // The settings are built when their panel opens (not on every repaint).
+  t.doc.getElementById('btn-settings').click();
   const opts = Array.from(t.doc.querySelectorAll('#set-font option')).map(o => o.value);
   check('only bundled families offered', opts.join() === ',FrankRuhlCLM,TaameyDavidCLM,KeterYG,NotoSerifHebrew,Shofar,TaameyAshkenaz', opts.join());
   t = await boot(undefined, { fontFamily: 'TaameyFrankCLM' });
