@@ -72,6 +72,7 @@ node tools/test-today.js         # היום ההלכתי, תאריך ידני, �
 node tools/test-teamim.js        # פסוקי דזמרא עם טעמים: קריאה הדרגתית, מטמון, הרשאות
 node tools/test-features.js      # רגרסיות של תיקונים מדווחים (מניין, שם ה׳, כיוון תפילה…)
 node tools/test-theme.js         # ערכת הנושא של אוצריא וגופנים
+node tools/test-scroll.js        # כיווץ הכותרת בגלילה בלי ריצוד בסוף הטקסט
 node tools/make-preview.js [YYYY-MM-DD] [nusach] [service]   # → preview.html לתצוגה בדפדפן
 ```
 

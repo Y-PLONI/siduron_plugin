@@ -1767,23 +1767,52 @@
     // prayer title — gives the text more vertical room while reading.
     // Direction-aware: scrolling DOWN collapses, scrolling UP (even slightly)
     // restores it immediately — no need to return to the very top.
+    //
+    // Collapsing changes the reader's height, and that moves scrollTop by itself:
+    // at the bottom the browser clamps it up, and a short text can fit entirely
+    // once the header is gone (scrollTop → 0). Those moves are not the reader
+    // scrolling, and treating them as such toggled the header back and forth —
+    // the screen jumped and flickered at the end of the text (reported on the
+    // תוספות tab). So: don't collapse when the text would no longer need to
+    // scroll, don't expand on a clamp at the bottom, and ignore the scroll events
+    // the layout change itself fires while the collapse transition runs.
     var sc = document.getElementById('reader-scroll');
     if (sc) {
       var collapsed = false;
       var lastTop = 0;
+      var settleUntil = 0;
+      var SETTLE_MS = 260;         // a little past the .2s max-height transition
+      // Height the header gives back when it collapses (badges + tabs + margins).
+      var collapseGain = function () {
+        var gain = 0, ids = ['hdr-badges', 'tabs'];
+        for (var i = 0; i < ids.length; i++) {
+          var el = document.getElementById(ids[i]);
+          if (el) gain += el.offsetHeight + 16;
+        }
+        return gain;
+      };
       sc.addEventListener('scroll', function () {
         var top = sc.scrollTop;
         var delta = top - lastTop;
+        lastTop = top;
+        if (Date.now() < settleUntil) return;    // the layout is still moving
+        var hasLayout = sc.clientHeight > 0;     // false in a DOM without layout (tests)
+        var room = sc.scrollHeight - sc.clientHeight;
+        var atBottom = hasLayout && top >= room - 2;
         var should = collapsed;
         if (top <= 36) {
           should = false;          // near the top → always expanded
         } else if (delta > 4) {
-          should = true;           // scrolling down → collapse
-        } else if (delta < -4) {
-          should = false;          // scrolling up → expand
+          // scrolling down → collapse, unless the text would then fit without scrolling
+          should = collapsed || !(hasLayout && room - collapseGain() <= 36);
+        } else if (delta < -4 && !atBottom) {
+          should = false;          // scrolling up → expand (a clamp at the bottom is not)
         }
-        if (should !== collapsed) { collapsed = should; document.body.classList.toggle('scrolled', should); }
-        lastTop = top;
+        if (should !== collapsed) {
+          collapsed = should;
+          document.body.classList.toggle('scrolled', should);
+          settleUntil = Date.now() + SETTLE_MS;
+        }
       });
     }
   }
