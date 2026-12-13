@@ -257,7 +257,7 @@ setTimeout(async function () {
       await wait(250);
       const st = w2.SiduronApp.state;
       const ex = w2.SiduronExtras && w2.SiduronExtras.list()[0];
-      const out = { inIsrael: st.isInIsrael, country: st.country, city: st.city, nusach: st.nusach, gender: st.gender, textWidth: st.textWidth, fontSize: st.fontSize, fontFamily: st.fontFamily, withMinyan: st.withMinyan, divine: st.divineName, service: st.service, extra: st.extra, errs: errs.length, firstExtra: ex && ex.id };
+      const out = { inIsrael: st.isInIsrael, country: st.country, city: st.city, nusach: st.nusach, emVersion: st.emVersion, gender: st.gender, textWidth: st.textWidth, fontSize: st.fontSize, fontFamily: st.fontFamily, withMinyan: st.withMinyan, divine: st.divineName, service: st.service, extra: st.extra, errs: errs.length, firstExtra: ex && ex.id };
       Object.defineProperty(out, 'h2', { value: h2 }); Object.defineProperty(out, 'win2', { value: w2 });
       if (!keepOpen) w2.close();
       return out;
@@ -285,13 +285,13 @@ setTimeout(async function () {
     // Stored settings: valid values load, anything unexpected keeps the default.
     const stored = obj => (m, p) => (m === 'storage.get' && p && p.key in obj ? obj[p.key] : undefined);
     const dflt = await bootWith(undefined, stored({}));
-    r = await bootWith(undefined, stored({ nusach: 'sfard', gender: 'female', textWidth: '920', fontSize: 30, fontFamily: 'KeterYG', withMinyan: false, divineName: 'hashem' }));
+    r = await bootWith(undefined, stored({ nusach: 'sfard', gender: 'female', textWidth: '920', fontSize: 30, fontFamily: 'KeterYG', withMinyan: false, divineName: 'hashem', emVersion: 'smart' }));
     check('stored settings load as before', r.nusach === 'sfard' && r.gender === 'female' && r.textWidth === '920' && r.fontSize === 30 &&
-      r.fontFamily === 'KeterYG' && r.withMinyan === false && r.divine === 'hashem', JSON.stringify(r));
-    r = await bootWith(undefined, stored({ nusach: 'klingon', gender: 7, textWidth: 'huge', fontSize: 'big', fontFamily: "x';}body{", withMinyan: 'yes', divineName: 'nope' }));
+      r.fontFamily === 'KeterYG' && r.withMinyan === false && r.divine === 'hashem' && r.emVersion === 'smart', JSON.stringify(r));
+    r = await bootWith(undefined, stored({ nusach: 'klingon', gender: 7, textWidth: 'huge', fontSize: 'big', fontFamily: "x';}body{", withMinyan: 'yes', divineName: 'nope', emVersion: 'other' }));
     check('unexpected stored values fall back to the defaults',
       r.nusach === dflt.nusach && r.gender === dflt.gender && r.textWidth === dflt.textWidth && r.fontSize === dflt.fontSize &&
-      r.fontFamily === dflt.fontFamily && r.withMinyan === dflt.withMinyan && r.divine === dflt.divine && r.errs === 0, JSON.stringify(r) + ' vs ' + JSON.stringify(dflt));
+      r.fontFamily === dflt.fontFamily && r.withMinyan === dflt.withMinyan && r.divine === dflt.divine && r.emVersion === 'tfilon' && r.errs === 0, JSON.stringify(r) + ' vs ' + JSON.stringify(dflt));
     // storage.set failing (rejected or success:false) never becomes an unhandled rejection.
     const unhandled = [];
     const onUnhandled = e => unhandled.push(String(e));

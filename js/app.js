@@ -14,6 +14,7 @@
 
   var STATE = {
     nusach: 'edot_mizrach',     // edot_mizrach | sfard | ashkenaz
+    emVersion: 'tfilon',        // עדות המזרח, תפילות החול: tfilon (תפילון) | smart (הסידור החכם)
     gender: 'male',             // male | female
     isInIsrael: true,           // derived from the city chosen in Otzaria (not a manual toggle)
     city: null,                 // selected city name (from Otzaria's calendar), or null
@@ -97,6 +98,11 @@
     { id: 'sfard', he: 'ספרד' },
     { id: 'ashkenaz', he: 'אשכנז' },
   ];
+  // Two versions of the עדות המזרח weekday services (שחרית/מנחה/מעריב): the
+  // Tfilon corpus (data/chunks/weekday, the default) or the smart-siddur
+  // templates assembled by js/assembler.js (data/chunks/fallback). שבת and יום
+  // טוב come from the Otzaria library in both, so they are not affected.
+  var EM_VERSIONS = [['tfilon', 'תפילון'], ['smart', 'הסידור החכם']];
 
   // Flag → badge {label, cls}. Only "display-worthy" flags surface.
   var FLAG_BADGES = {
@@ -927,11 +933,22 @@
     if (TZ && TZ.cancel) TZ.cancel();
   }
   function currentViewKey() {
-    return JSON.stringify([viewSignature(), STATE.nusach, STATE.gender, STATE.withMinyan,
+    return JSON.stringify([viewSignature(), STATE.nusach, STATE.emVersion, STATE.gender, STATE.withMinyan,
       STATE.purimDate, STATE.divineName, STATE.teamim]);
   }
   function ownsView(generation, key) {
     return generation === viewGeneration && key === requestedViewKey && key === currentViewKey();
+  }
+
+  // The "הסידור החכם" version of עדות המזרח: a weekday service that no שבת / יום
+  // טוב route takes over, assembled from the smart-siddur templates.
+  function smartSiddurRoute(id, yomtovSvc, shabbatSvc) {
+    var S = window.SiduronServices;
+    if (STATE.nusach !== 'edot_mizrach' || STATE.emVersion !== 'smart' || !SERVICE_TO_TFILON[id]) return false;
+    if (!window.SiduronAssembler || !S) return false;
+    if (yomtovSvc && S.hasYomtov(STATE.nusach, yomtovSvc)) return false;
+    if (shabbatSvc && S.hasShabbat(STATE.nusach, shabbatSvc)) return false;
+    return true;
   }
 
   // One owner per requested view, including while a shared chunk/verse request
@@ -965,9 +982,13 @@
     var contentEl = document.getElementById('content'), S = window.SiduronServices;
     var flags = flagsForService(id), tfilonSvc = SERVICE_TO_TFILON[id];
     var yomtovSvc = yomtovServiceKey(id, flags), shabbatSvc = shabbatServiceKey(id, flags);
+    var smart = smartSiddurRoute(id, yomtovSvc, shabbatSvc);
     var keys = [];
     if (S) {
-      if (svc.extras) {
+      if (smart) {
+        // The smart-siddur corpus is the `fallback` chunk (catalog), or inline (tests/preview).
+        keys = window.SiduronData && window.SiduronData.has('fallback') ? ['fallback'] : [];
+      } else if (svc.extras) {
         var E = window.SiduronExtras;
         var extraKey = STATE.extra && E && E.dataKey && E.dataKey(STATE.extra, STATE.nusach);
         if (extraKey) keys = [extraKey];
@@ -995,6 +1016,8 @@
         result = S.renderYomtov(STATE.nusach, yomtovSvc, flags);
       } else if (shabbatSvc && S && S.hasShabbat(STATE.nusach, shabbatSvc)) {
         result = S.renderShabbat(STATE.nusach, shabbatSvc, flags);
+      } else if (smart) {
+        result = window.SiduronRender.render(window.SiduronAssembler.assemble(svc.template(STATE.nusach), userContext(), flags));
       } else if (tfilonSvc && S && S.has(STATE.nusach, tfilonSvc)) {
         if (TZ && STATE.teamim && TZ.isActive(STATE.nusach, tfilonSvc)) {
           var teamimPromise = TZ.prefetch(STATE.nusach, tfilonSvc);
@@ -1271,7 +1294,7 @@
   var settingsSignature = '';
   function buildSettings(force) {
     if (liveSuspended || (!force && !panelIsOpen('panel-settings'))) return;
-    var signature = JSON.stringify([STATE.nusach, STATE.gender, STATE.purimDate, STATE.fontFamily,
+    var signature = JSON.stringify([STATE.nusach, STATE.emVersion, STATE.gender, STATE.purimDate, STATE.fontFamily,
       STATE.textWidth, STATE.customDate, localIso(new Date()), STATE.city, STATE.country, STATE.platform,
       STATE.permissions, STATE.divineName, STATE.withMinyan, STATE.teamim, STATE.fontSize,
       window.SiduronTeamim && window.SiduronTeamim.failedBooks()]);
@@ -1280,6 +1303,11 @@
     // Nusach
     buildSegment('set-nusach', NUSACHIM.map(function (n) { return [n.id, n.he]; }), STATE.nusach,
       function (v) { STATE.nusach = v; storageSet('nusach', v); buildSettings(); rerender(); });
+    // Version of עדות המזרח — offered only while that nusach is selected.
+    var emRow = document.getElementById('row-em-version');
+    if (emRow) emRow.hidden = STATE.nusach !== 'edot_mizrach';
+    buildSegment('set-em-version', EM_VERSIONS, STATE.emVersion,
+      function (v) { STATE.emVersion = v; storageSet('emVersion', v); buildSettings(); rerender(); });
     // Gender
     buildSegment('set-gender', [['male', 'זכר'], ['female', 'נקבה']], STATE.gender,
       function (v) { STATE.gender = v; storageSet('gender', v); buildSettings(); rerender(); });
@@ -1648,6 +1676,7 @@
   function oneOf(list) { return function (v) { return list.indexOf(v) >= 0 ? v : undefined; }; }
   var STORED_SETTINGS = {
     nusach: oneOf(NUSACHIM.map(function (n) { return n.id; })),
+    emVersion: oneOf(EM_VERSIONS.map(function (v) { return v[0]; })),
     gender: oneOf(['male', 'female']),
     withMinyan: function (v) { return typeof v === 'boolean' ? v : undefined; },
     teamim: function (v) { return v === true; },

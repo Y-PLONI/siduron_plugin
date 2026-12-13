@@ -325,6 +325,8 @@ body { overflow: hidden; -webkit-user-select: none; user-select: none; }
 .settings-row { padding: var(--space-smd) var(--space-md); }
 .settings-row.stacked { display: flex; flex-direction: column; gap: 12px; }
 .settings-row.toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+/* A row offered only in some states (גרסת עדות המזרח): `hidden` must win over display:flex. */
+.settings-row[hidden] { display: none; }
 .settings-row-title    { font-size: 1rem; }
 .settings-row-subtitle { font-size: .75rem; color: var(--color-on-surface-variant); margin-top: 2px; }
 .settings-row-subtitle.warn { color: var(--color-error); }
