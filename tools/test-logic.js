@@ -450,5 +450,90 @@ console.log('\n── סליחות (אשכנז): אלול, ערב ר"ה, עשי"
   check('ללא מניין: טקסט הסליחות נשמר (המסנן הקיים חל)', noM.length > 5000 && noM.length < h3.length, noM.length + '/' + h3.length);
 })();
 
+console.log('\n── ל\' כסלו / ר"ח טבת: אין נוסח ראש השנה, ולכפרת פשע בשנה מעוברת ──');
+(function () {
+  const hIso = (d, m, y) => vm.runInContext(`(function(){var g=new hebcal.HDate(${d}, hebcal.months.${m}, ${y}).greg();` +
+    `return g.getFullYear()+'-'+String(g.getMonth()+1).padStart(2,'0')+'-'+String(g.getDate()).padStart(2,'0');})()`, ctx);
+  const AYT_TEXT = /המלך הקדוש|המלך המשפט|זכרנו לחיים|ובספר חיים|וכתוב לחיים|יום הזכרון|זכרון תרועה/;
+  const kislev30 = hIso(30, 'KISLEV', 5787);
+  check('ל\' כסלו תשפ"ז = יום ה\' 10.12.2026', kislev30 === '2026-12-10', kislev30);
+  for (const il of [true, false]) {
+    const f = flagsFor(kislev30, { isInIsrael: il }).flags;
+    check('ל\' כסלו (' + (il ? 'א"י' : 'חו"ל') + '): ר"ח + חנוכה, בלי ר"ה/עשי"ת',
+      f.indexOf('rosh_chodesh') >= 0 && f.indexOf('chanukah') >= 0 &&
+      !['rosh_hashanah', 'aseret_yemei_teshuva', 'hamelech_hakadosh', 'zochrenu'].some(x => f.indexOf(x) >= 0));
+  }
+  const leaks = [];
+  for (const n of NUSACHIM) for (const svc of ['shacharit', 'mincha', 'arvit']) for (const il of [true, false]) {
+    for (const d of [kislev30, hIso(1, 'TEVET', 5787)]) {
+      const r = render(d, n, svc, { isInIsrael: il });
+      if (!r || AYT_TEXT.test(plain(r.html))) leaks.push(d + ' ' + n + ' ' + svc);
+    }
+  }
+  check('ל\' כסלו וא\' טבת: אין נוסח עשי"ת/ר"ה באף נוסח ותפילה', leaks.length === 0, leaks.slice(0, 4).join(' | '));
+  const bad = [];
+  for (let d = new Date(2025, 8, 1); d < new Date(2028, 8, 1); d.setDate(d.getDate() + 1)) {
+    const iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    const df = flagsFor(iso);
+    const ayt = vm.runInContext(`(function(){var h=new hebcal.HDate(new Date(${JSON.stringify(iso + 'T12:00:00')}));` +
+      `return h.getMonth()===hebcal.months.TISHREI && h.getDate()<=10;})()`, ctx);
+    if (!ayt && (df.flags.indexOf('rosh_hashanah') >= 0 || df.flags.indexOf('aseret_yemei_teshuva') >= 0)) bad.push(iso);
+  }
+  check('3 שנים (ספט׳ 2025–2028): דגלי ר"ה/עשי"ת רק בא\'–י\' תשרי', bad.length === 0, bad.slice(0, 4).join(','));
+
+  // "ולכפרת פשע" — רק במוסף ר"ח של שנה מעוברת (חשוון…ניסן), בכל הנוסחים.
+  const kaparat = (d, n) => plain(render(d, n, 'shacharit').html).indexOf('ולכפרת פשע') >= 0;
+  check('ל\' כסלו תשפ"ז (מעוברת): "ולכפרת פשע" במוסף בשלושת הנוסחים', NUSACHIM.every(n => kaparat(kislev30, n)));
+  const tevet1_5786 = hIso(1, 'TEVET', 5786);
+  check('א\' טבת תשפ"ו (פשוטה): בלי "ולכפרת פשע"', NUSACHIM.every(n => !kaparat(tevet1_5786, n)), tevet1_5786);
+  const lk = d => flagsFor(d).flags.indexOf('leap_keferat_pashay') >= 0;
+  check('ל\' תשרי תשפ"ז (יום א\' של ר"ח חשוון) — כלול', lk(hIso(30, 'TISHREI', 5787)));
+  check('א\' ניסן תשפ"ז — כלול; ל\' ניסן וא\' אייר (ר"ח אייר) — לא', lk(hIso(1, 'NISAN', 5787)) &&
+    !lk(hIso(30, 'NISAN', 5787)) && !lk(hIso(1, 'IYYAR', 5787)));
+  check('ל\' אדר א\' (ר"ח אדר ב\') — כלול', lk(hIso(30, 'ADAR_I', 5787)));
+})();
+
+console.log('\n── קורפוס שבת (seforim.db): הערות <em>/<br> וחלופות של ראש השנה ──');
+(function () {
+  const shab = (iso, nusach, svc, over) => {
+    const u = Object.assign({}, BASE, { nusach: nusach }, over || {});
+    return vm.runInContext(
+      `(function(){var df=SiduronCalendar.flagsFor(new Date(${JSON.stringify(iso + 'T12:00:00')}),${JSON.stringify(u)});` +
+      `var fn=${JSON.stringify(over && over.yomtov ? 'renderYomtov' : 'renderShabbat')};` +
+      `return SiduronServices[fn](${JSON.stringify(nusach)},${JSON.stringify(svc)},df);})()`, ctx).html;
+  };
+  const literal = [];
+  for (const n of NUSACHIM) for (const svc of ['maariv', 'shacharit', 'mincha']) {
+    if (/&lt;\/?(?:em|b|br)\b/.test(shab('2026-12-12', n, svc))) literal.push('shabbat ' + n + ' ' + svc);
+    if (/&lt;\/?(?:em|b|br)\b/.test(shab('2026-10-03', n, svc, { yomtov: true }))) literal.push('yomtov ' + n + ' ' + svc);
+  }
+  check('אין תגיות <em>/<br>/<b> גלויות כטקסט בשבת וביום טוב', literal.length === 0, literal.join(' | '));
+  const a = shab('2026-12-12', 'ashkenaz', 'shacharit');
+  check('אשכנז, שבת רגילה: הערות מוצגות כ-<em>, שורה חדשה כ-<br>', /<em>/.test(a) && /<br>/.test(a));
+  const pa = plain(a);
+  check('אשכנז, שבת רגילה: אין ברכת ההפטרה של ר"ה ("יום הזכרון")', pa.indexOf('יום הזכרון') < 0);
+  // (הערות שבתוך שורה — "בשבת ר"ח אומרים כאן אתה יצרת [להלן]" — נשארות; נבדק גוף החלופה.)
+  check('אשכנז, שבת רגילה: מוסף "תכנת שבת" בלבד, בלי גוף "אתה יצרת"', pa.indexOf('תכנת שבת') >= 0 && pa.indexOf('וראשי חדשים לכפרה') < 0);
+  check('אשכנז, שבת רגילה: ברכת ההפטרה לשבת בלבד (בלי זו של שלוש רגלים)',
+    pa.indexOf('ועל יום השבת הזה') >= 0 && pa.indexOf('בשלוש רגלים ובשבת חוהמ סוכות אומרים') < 0);
+  check('אשכנז, שבת רגילה: אין "ביו"ט כשחל בחול" (לדוד מזמור) ואין שורות עשי"ת עצמאיות',
+    pa.indexOf('ביוט כשחל בחול לדוד מזמור') < 0 && pa.indexOf('וכתב לחיים טובים') < 0);
+  const rc = plain(shab('2025-12-20', 'ashkenaz', 'shacharit'));   // שבת ר"ח טבת (ל' כסלו תשפ"ו)
+  check('אשכנז, שבת ר"ח: "אתה יצרת" בלי "תכנת שבת"', rc.indexOf('וראשי חדשים לכפרה') >= 0 && rc.indexOf('תכנת שבת') < 0);
+  const shuva = plain(shab('2026-09-19', 'ashkenaz', 'shacharit'));  // שבת שובה תשפ"ז
+  check('אשכנז, שבת שובה: שורות עשי"ת מוצגות', shuva.indexOf('וכתב לחיים טובים') >= 0);
+  const chm = plain(shab('2025-10-11', 'ashkenaz', 'shacharit'));    // שבת חוה"מ סוכות תשפ"ו (י"ח תשרי)
+  check('אשכנז, שבת חוה"מ סוכות: ברכת ההפטרה של שלוש רגלים, לא של שבת רגילה',
+    chm.indexOf('חג הסכות') >= 0 && chm.indexOf('בשבת ובשבת חול המועד פסח אומרים') < 0);
+  // escaping: only the kept tags come back — anything else stays text.
+  ctx.SIDURON_SHABBAT.__t = { shacharit: [{ kind: 'text', text: '<em>לשבת:</em> ראשונה א<br/>ב <script>x</script> <b>ג</b> <i>ד</i>' }] };
+  const t = shab('2026-12-12', '__t', 'shacharit');
+  delete ctx.SIDURON_SHABBAT.__t;
+  check('escaping: רק <em>, <br>, <b> נשמרים; <script>/<i> נשארים טקסט',
+    /<em>לשבת:<\/em>/.test(t) && /א<br>ב/.test(t) && /<b>ג<\/b>/.test(t) &&
+    /&lt;script&gt;/.test(t) && !/<script>/.test(t) && /&lt;i&gt;/.test(t));
+  check('המילה הראשונה המוגדלת אינה ההערה שבראש השורה', t.indexOf('<em>לשבת:</em> <span class="s-firstword">ראשונה</span>') >= 0, t.slice(0, 160));
+})();
+
 console.log('\n=== LOGIC: ' + (fail ? 'FAIL' : 'PASS') + ' (' + pass + ' passed, ' + fail + ' failed) ===');
 process.exit(fail ? 1 : 0);

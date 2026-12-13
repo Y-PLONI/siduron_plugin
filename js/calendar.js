@@ -599,10 +599,14 @@
     if (content) f.add(DF.musafContent);
   }
 
+  // "ולכפרת פשע" (מוסף ר"ח בשנה מעוברת) — לפי ראש החודש של חשוון … ניסן.
+  // היום הראשון של ר"ח דו-יומי הוא ל' בחודש הקודם, ולכן נבדק החודש *שמתחיל*:
+  // ל' בתשרי = ר"ח חשוון (נכלל), ול' בניסן = ר"ח אייר (לא נכלל).
   function addLeapKeferatPashay(c, f) {
     if (!c.isLeap) return;
+    var started = c.day === 30 ? (c.month === M.ADAR_II ? M.NISAN : c.month + 1) : c.month;
     var leapMonths = [M.CHESHVAN, M.KISLEV, M.TEVET, M.SHVAT, M.ADAR_I, M.ADAR_II, M.NISAN];
-    if (leapMonths.indexOf(c.month) >= 0) f.add(DF.leapKeferatPashay);
+    if (leapMonths.indexOf(started) >= 0) f.add(DF.leapKeferatPashay);
   }
 
   global.SiduronCalendar = {

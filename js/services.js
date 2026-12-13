@@ -16,11 +16,16 @@
 
   function data() { return global.SIDURON_SERVICES; }
   function esc(s) { return (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  // The seforim.db corpora (שבת / יום טוב) print like a siddur: variant notes in
+  // <em> ("בראש השנה:", "בעש"ת המלך") and line breaks as <br>. Everything is
+  // escaped first; only these exact tags (and <b>) are put back, so they render
+  // as a muted note / a line break instead of showing up as literal "<em>".
+  var KEPT_TAGS = /&lt;(\/?(?:b|em))&gt;|&lt;br\s*\/?&gt;/g;
   function escKeepBold(s) {
-    // Most prayer lines contain no markup. Skip the five replacement passes
+    // Most prayer lines contain no markup. Skip the replacement passes
     // without caching another copy of the corpus or changing bold handling.
     if (s && s.indexOf('&') < 0 && s.indexOf('<') < 0 && s.indexOf('>') < 0) return s;
-    return esc(s).replace(/&lt;b&gt;/g, '<b>').replace(/&lt;\/b&gt;/g, '</b>');
+    return esc(s).replace(KEPT_TAGS, function (m, tag) { return tag ? '<' + tag + '>' : '<br>'; });
   }
 
   // Tags we couldn't map are logged once (dev aid) so coverage gaps surface.
@@ -52,6 +57,14 @@
       case 'noMusaf': return !has('musaf_day');
       // ── ראש חודש ──
       case 'rh': return has('rosh_chodesh');
+      // "ולכפרת פשע" במוסף ר"ח בשנה מעוברת (תפילון: leap בעדות המזרח,
+      // kaparatPasha בספרד/אשכנז; תמיד יחד עם rh+musaf). הטווח — leap_keferat_pashay.
+      case 'leap': case 'kaparatPasha': case 'leap_keferat_pashay': return has('leap_keferat_pashay');
+      // ── תגים שמוסיף tools/apply-shabbat-fixes.js לקורפוס השבת (אינם מתפילון) ──
+      case 'noRh': return !has('rosh_chodesh');
+      case 'roshHashana': return has('rosh_hashanah');
+      case 'noRoshHashana': return !has('rosh_hashanah');
+      case 'noSucot': return !(has('sukkot') || has('chol_hamoed_sukkot'));
       // ── תשעה באב ──
       case 'tishaaBeav': case 'tishaaBeavFire': case 'fire': return has('tisha_beav');
       case 'noTishaaBeav': return !has('tisha_beav');
@@ -133,8 +146,6 @@
       // ── occasions we deliberately omit / can't yet detect → hide ──
       case 'atzmaut': case 'zikaron': return false;          // State/IDF additions (content policy)
       case 'yerushalayim': return false;                     // TODO: Jerusalem-specific text
-      case 'leap': return false;                             // TODO: leap-year flag
-      case 'kaparatPasha': case 'leap_keferat_pashay': return false;
       case 'purim_meshulash_tachanun_message': return false;
       default:
         // dowNNN — today's weekday is one of the digits (1 = יום א' … 7 = שבת);
@@ -326,8 +337,10 @@
 
   // Mirrors render.js: wrap the first visible word so it can be enlarged,
   // keeping leading whitespace/HTML tags as a prefix to preserve tag nesting.
+  // A leading variant note (<em>בראש השנה:</em>) is not the first word of the
+  // prayer: it is skipped, unless the line holds nothing else.
   function wrapFirstWord(html) {
-    var m = /^(\s*(?:<[^>]+>\s*)*)([^\s<]+)/.exec(html);
+    var m = /^(\s*(?:<em>[^<]*<\/em>\s*|<[^>]+>\s*)*)([^\s<]+)/.exec(html);
     if (!m) { return html; }
     return m[1] + '<span class="s-firstword">' + m[2] + '</span>' + html.slice(m[0].length);
   }

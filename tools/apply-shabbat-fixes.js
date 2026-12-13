@@ -14,6 +14,13 @@
  *     (cond rh), text from tools/data-overrides/barchi_nafshi_ashkenaz.json.
  *  4. Removes "מי שברך לחיילי צה"ל" and "מי שברך לשבויים" (State/IDF content is
  *     dropped by policy, as in tools/build-services.js).
+ *  5. (אשכנז) חלופות שהסידור מדפיס ברצף עם כותרת-משנה ב-<em>, והוצגו בכל שבת:
+ *     ברכת ההפטרה של ראש השנה (roshHashana) ושל שלוש רגלים/סוכות (sucot) — לצד
+ *     ברכת השבת הרגילה (noSucot+noRoshHashana); "ביו"ט כשחל בחול" (noShabbat —
+ *     לעולם לא בשבת); מוסף "לשבת ראש חודש" (rh) מול "לשבת" (noRh); שורות
+ *     עשי"ת שעומדות בפני עצמן (ayt) ו"בחורף: משיב הרוח" (winterTal).
+ *     הערות שבתוך שורה ("האל <em>בעש"ת המלך</em> הקדוש") נשארות — js/services.js
+ *     מציג אותן כהערה מעומעמת.
  */
 'use strict';
 const fs = require('fs');
@@ -129,6 +136,47 @@ function dropMiSheberach(arr) {
   return n;
 }
 
+/* ── 5. חלופות שלמות באשכנז ── */
+// Leading rubric of a segment, nikud stripped: "<em>בראש השנה:</em> <br> …" → "בראש השנה:".
+const lead = s => { const m = /^\s*<em>([^<]*)<\/em>/.exec(String(s.text || '').replace(/[֑-ׇ]/g, '')); return m ? m[1].trim() : null; };
+const VARIANT_RUBRICS = [
+  [/^בראש השנה:$/, ['roshHashana']],
+  [/^בשלוש רגלים ובשבת חוה"מ סוכות אומרים:$/, ['sucot']],
+  [/^בשבת, ובשבת חול המועד פסח אומרים:$/, ['noSucot', 'noRoshHashana']],
+  [/^ביו"ט כשחל בחול:$/, ['noShabbat']],
+  [/^בחורף: משיב הרוח ומוריד הגשם:$/, ['winterTal']],
+];
+// A short line that is only an עשי"ת insertion: "<em>בעש"ת</em> וכתב לחיים טובים…".
+const AYT_RUBRIC = /^(בעש"ת|בעשי"ת|בש"ת)(\s|$|\s*-)/;
+function tagAshkenazVariants(arr) {
+  let n = 0;
+  for (let i = 0; i < arr.length; i++) {
+    const s = arr[i];
+    if (!noCond(s) || s.kind === 'header') continue;
+    const r = lead(s);
+    if (!r) continue;
+    const hit = VARIANT_RUBRICS.find(v => v[0].test(r));
+    if (hit) { arr[i] = Object.assign({}, s, { cond: hit[1].slice() }); n++; continue; }
+    if (AYT_RUBRIC.test(r) && plain(s.text).length <= 160) { arr[i] = tagged(s, 'ayt'); n++; }
+  }
+  // מוסף: הקטע "לשבת ראש חודש" (אתה יצרת) רק בשבת ר"ח, והקטע "לשבת" שלפניו
+  // (תכנת שבת) רק כשאינה ר"ח. כל קטע — מהכותרת ועד הכותרת הבאה.
+  const rc = arr.findIndex(s => s.kind === 'header' && plain(s.text) === 'לשבת ראש חודש' && noCond(s));
+  if (rc > 0) {
+    let end = rc + 1;
+    while (end < arr.length && arr[end].kind !== 'header') end++;
+    let start = rc - 1;
+    while (start >= 0 && arr[start].kind !== 'header') start--;
+    const prevIsShabbat = start >= 0 && plain(arr[start].text) === 'לשבת' &&
+      arr.slice(start + 1, rc).some(s => /תכנת שבת/.test(plain(s.text)));
+    if (prevIsShabbat && arr.slice(rc + 1, end).some(s => /אתה יצרת/.test(plain(s.text)))) {
+      for (let k = start; k < rc; k++) if (noCond(arr[k])) { arr[k] = tagged(arr[k], 'noRh'); n++; }
+      for (let k = rc; k < end; k++) if (noCond(arr[k])) { arr[k] = tagged(arr[k], 'rh'); n++; }
+    }
+  }
+  return n;
+}
+
 const lines = fs.readFileSync(FILE, 'utf8').split('\n');
 lines.forEach((l, li) => {
   const m = /^(window\.SIDURON_SHABBAT = )([\s\S]*?)(;\r?)$/.exec(l);
@@ -143,6 +191,7 @@ lines.forEach((l, li) => {
     if (nusach === 'ashkenaz') {
       if ((k = tagLedavid(arr))) log.push('ledavid ' + k);
       if (svc === 'shacharit' && (k = insertBarchiNafshi(arr))) log.push('barchi-nafshi');
+      if ((k = tagAshkenazVariants(arr))) log.push('variants ' + k);
     }
     if (log.length) console.log(nusach, svc + ':', log.join(', '));
   }));

@@ -455,6 +455,13 @@ body { overflow: hidden; -webkit-user-select: none; user-select: none; }
   margin: 8px 0; padding: 8px 12px; border-radius: var(--radius-sm);
   background: var(--color-primary-subtle); border-inline-start: 3px solid var(--color-primary);
 }
+/* Inline variant note printed by the seforim.db siddurim (שבת / יום טוב):
+   "האל <em>בעש"ת המלך</em> הקדוש", "<em>לשבת:</em> …" — read as a rubric, the
+   same voice as .s-instruction, never as words of the prayer. */
+.prayer em {
+  font-family: var(--font-ui); font-size: .72em; font-style: normal; font-weight: 600;
+  color: var(--color-on-surface-variant);
+}
 /* Marks a section skipped because it may only be said with a מניין — the reader
    sees why a familiar part is missing instead of an unexplained gap. */
 .s-minyan-note {
