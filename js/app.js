@@ -1939,16 +1939,17 @@
     return h;
   }
   function wireHeaderCollapse(sc) {
-    var collapsed = false, lastTop = 0, lastClient = sc.clientHeight, settleUntil = 0;
+    var collapsed = false, lastTop = 0, settleUntil = 0;
     sc.addEventListener('scroll', function () {
       var client = sc.clientHeight, height = sc.scrollHeight, top = sc.scrollTop;
       // No layout (a test DOM) reports 0 for both — then the raw value is all there is.
       if (height) top = Math.max(0, Math.min(top, height - client));
       var now = clockMs(), delta = top - lastTop;
-      // The browser pulling scrollTop back because the reader grew: it moved up,
-      // the reader is taller than at the last event, and it sits at the new end.
-      var pulledBack = delta < 0 && client > lastClient && height && top >= height - client - 1;
-      lastClient = client;
+      // Moving up and landing exactly on the end is never the reader scrolling
+      // (scrolling up leaves the end): the browser pulled scrollTop back because
+      // the reader grew or the text shrank (a <details> closed), or the elastic
+      // bounce returned. (Idea from the fix in PR #6.)
+      var pulledBack = delta < 0 && height && top >= height - client - 1;
       if (now < settleUntil || pulledBack) { lastTop = top; return; }
       var should = collapsed;
       if (top <= 36) {

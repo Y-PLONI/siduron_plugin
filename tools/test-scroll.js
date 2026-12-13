@@ -41,7 +41,8 @@ async function bootPage() {
 // Emulated browser geometry. `room` = how much taller the reader gets when the header collapses.
 function emulate(win, opts) {
   const doc = win.document, body = doc.body, sc = doc.getElementById('reader-scroll');
-  const height = opts.height, base = opts.base, room = opts.room;
+  let height = opts.height;
+  const base = opts.base, room = opts.room;
   let top = 0, toggles = 0, scrolled = body.classList.contains('scrolled');
   const client = () => base + (body.classList.contains('scrolled') ? room : 0);
   const max = () => Math.max(0, height - client());
@@ -68,6 +69,8 @@ function emulate(win, opts) {
     scrollTo(v) { sc.scrollTop = v; },
     // Elastic overscroll: the engine reports a position past the end, then returns.
     overscroll(v) { top = v; fire(); },
+    // The text got shorter (a <details> closed): a position past the new end is pulled back.
+    shrink(by) { height -= by; if (top > max()) { top = max(); fire(); } },
     collapsed: () => body.classList.contains('scrolled'),
   };
 }
@@ -87,6 +90,8 @@ const tick = () => wait(0);   // let MutationObserver callbacks (microtasks) run
     check('גלגלת למטה בסוף: אין לולאת כיווץ/הרחבה (שינוי אחד בלבד)', g.toggles === 1, 'toggles=' + g.toggles);
     g.overscroll(g.max() + 50); await tick(); g.overscroll(g.max()); await tick();
     check('גלילה אלסטית מעבר לסוף (macOS) אינה פותחת את הכותרת', g.collapsed() && g.toggles === 1, 'toggles=' + g.toggles);
+    g.shrink(200); await tick();
+    check('הטקסט התקצר בסוף (אקורדיון נסגר): המשיכה לסוף החדש אינה פותחת את הכותרת', g.collapsed() && g.toggles === 1 && g.top === g.max(), 'toggles=' + g.toggles);
     g.scrollTo(g.top - 60); await tick();
     check('גלילה למעלה מהסוף פותחת את הכותרת', !g.collapsed() && g.toggles === 2, 'toggles=' + g.toggles);
     await wait(SETTLE);
