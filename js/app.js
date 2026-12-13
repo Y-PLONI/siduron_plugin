@@ -1768,24 +1768,62 @@
     // Direction-aware: scrolling DOWN collapses, scrolling UP (even slightly)
     // restores it immediately — no need to return to the very top.
     var sc = document.getElementById('reader-scroll');
-    if (sc) {
-      var collapsed = false;
-      var lastTop = 0;
-      sc.addEventListener('scroll', function () {
-        var top = sc.scrollTop;
-        var delta = top - lastTop;
-        var should = collapsed;
-        if (top <= 36) {
-          should = false;          // near the top → always expanded
-        } else if (delta > 4) {
-          should = true;           // scrolling down → collapse
-        } else if (delta < -4) {
-          should = false;          // scrolling up → expand
-        }
-        if (should !== collapsed) { collapsed = should; document.body.classList.toggle('scrolled', should); }
-        lastTop = top;
-      });
-    }
+    if (sc) wireHeaderCollapse(sc);
+  }
+
+  // Collapsing the header makes #reader-scroll taller, so its largest scrollTop
+  // shrinks. At the end of a prayer the browser then moves scrollTop back by
+  // itself; read as "the reader scrolled up", that expanded the header again,
+  // which shrank the reader, and the next wheel step collapsed it — a jitter
+  // at the bottom. The same happened with the elastic overscroll on macOS.
+  // So: a scroll while the reader's height is changing (the header's .2s
+  // transition) is layout, not the reader — it only resets the baseline; the
+  // position is clamped to the real range (overscroll); and the header does
+  // not collapse when the text is too short to stay scrolled after collapsing.
+  var HEADER_SETTLE_MS = 260;          // the header's .2s transition + a frame
+  var COLLAPSE_MIN_OVERFLOW = 48;      // px still scrollable after collapsing
+  function clockMs() {
+    return window.performance && performance.now ? performance.now() : new Date().getTime();
+  }
+  // Height the reader gains when the header collapses: the badges and tabs with their margins.
+  function collapsibleHeight() {
+    var h = 0;
+    ['hdr-badges', 'tabs'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      var cs = window.getComputedStyle ? getComputedStyle(el) : null;
+      h += el.offsetHeight + (cs ? (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0) : 0);
+    });
+    return h;
+  }
+  function wireHeaderCollapse(sc) {
+    var collapsed = false, lastTop = 0, lastClient = sc.clientHeight, settleUntil = 0;
+    sc.addEventListener('scroll', function () {
+      var client = sc.clientHeight, height = sc.scrollHeight, top = sc.scrollTop;
+      // No layout (a test DOM) reports 0 for both — then the raw value is all there is.
+      if (height) top = Math.max(0, Math.min(top, height - client));
+      var now = clockMs(), delta = top - lastTop;
+      // The browser pulling scrollTop back because the reader grew: it moved up,
+      // the reader is taller than at the last event, and it sits at the new end.
+      var pulledBack = delta < 0 && client > lastClient && height && top >= height - client - 1;
+      lastClient = client;
+      if (now < settleUntil || pulledBack) { lastTop = top; return; }
+      var should = collapsed;
+      if (top <= 36) {
+        should = false;          // near the top → always expanded
+      } else if (delta > 4) {
+        should = true;           // scrolling down → collapse
+      } else if (delta < -4) {
+        should = false;          // scrolling up → expand
+      }
+      if (should && !collapsed && height && height - client - collapsibleHeight() < COLLAPSE_MIN_OVERFLOW) should = false;
+      if (should !== collapsed) {
+        collapsed = should;
+        document.body.classList.toggle('scrolled', should);
+        settleUntil = now + HEADER_SETTLE_MS;
+      }
+      lastTop = top;
+    }, { passive: true });
   }
 
   // Standalone (no Otzaria): inject a date simulator bar for QA/preview.

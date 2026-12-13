@@ -181,7 +181,9 @@ body { overflow: hidden; -webkit-user-select: none; user-select: none; }
 .tab.active { color: var(--color-primary); border-bottom-color: var(--color-primary); }
 
 /* ── Reader ── */
-.reader-scroll { flex: 1 1 auto; overflow-y: auto; padding: 8px 0 80px; background: var(--surface-reader); }
+/* overscroll-behavior: no elastic bounce/scroll chaining at the ends — the bounce
+   reported positions past the end and toggled the collapsing header (wireHeaderCollapse). */
+.reader-scroll { flex: 1 1 auto; overflow-y: auto; overscroll-behavior-y: none; padding: 8px 0 80px; background: var(--surface-reader); }
 .service-title {
   text-align: center; font-size: 1.375rem; font-weight: 700; margin: 16px 0 4px;
   color: var(--color-primary); font-family: var(--font-main);
