@@ -181,8 +181,14 @@
     deferredWrites[key] = value;
     flushStorageWrite(key);
   }
+  // Not gated on suspension: this finishes a choice the reader already made, it
+  // is not background work. The host does not evict a hidden tab while one of
+  // its requests is still running (SDK README, "פינוי ושחזור"), so a value queued
+  // behind a write that is in flight when the tab is hidden is written right after
+  // it — instead of waiting for plugin.resumed, which never comes if the tab is
+  // evicted meanwhile (the gap left open in #4).
   function flushStorageWrite(key) {
-    if (liveSuspended || storageWrites[key] || !hasOtzaria() ||
+    if (storageWrites[key] || !hasOtzaria() ||
         !Object.prototype.hasOwnProperty.call(deferredWrites, key)) return;
     var value = deferredWrites[key];
     delete deferredWrites[key];
@@ -677,6 +683,8 @@
     if (interrupted) viewDirty = true;
     var TZ = window.SiduronTeamim;
     if (TZ && TZ.setSuspended) TZ.setSuspended(true);
+    // A preference that is still waiting is written now (see flushStorageWrite).
+    Object.keys(deferredWrites).forEach(flushStorageWrite);
   }
   function onResumed() {
     liveSuspended = false;

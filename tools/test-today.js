@@ -313,6 +313,49 @@ setTimeout(async function () {
     check('a failing storage.set is not an unhandled rejection', unhandled.length === 0, unhandled.join('|'));
     check('a failing storage.set is logged', warns.some(w => /storage\.set\(gender\)/.test(w)), warns.join('|'));
 
+    // A preference queued behind a write in flight is written while the tab is
+    // hidden — not only on plugin.resumed, which an evicted tab never gets.
+    {
+      const d3 = new JSDOM(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'),
+        { runScripts: 'dangerously', url: 'file://' + ROOT + '/index.html' });
+      const w3 = d3.window, doc3 = w3.document, h3 = {}, sets = [];
+      let releaseFirst = null, phase = 'visible';
+      w3.Otzaria = {
+        call: (m, p) => {
+          if (m === 'storage.set' && p.key === 'fontSize') {
+            sets.push({ value: p.value, phase });
+            if (!releaseFirst) return new Promise(res => { releaseFirst = () => res({ success: true, data: true }); });
+          }
+          return Promise.resolve({ success: true, data: null });
+        },
+        on: (ev, fn) => { h3[ev] = fn; }, off() {},
+      };
+      ['vendor/hebcal.js', 'data/siddur-data.js', 'data/services-data.js', 'data/locations.js', 'js/calendar.js',
+        'js/assembler.js', 'js/render.js', 'js/services.js', 'js/extras.js', 'js/app.js'].forEach(f => {
+        const sc = doc3.createElement('script');
+        sc.textContent = fs.readFileSync(path.join(ROOT, f), 'utf8');
+        doc3.body.appendChild(sc);
+      });
+      h3['plugin.boot']({ app: { platform: 'windows' }, permissions: [] });
+      await wait(250);
+      const size0 = w3.SiduronApp.state.fontSize;
+      doc3.getElementById('fs-inc').onclick();      // write #1 — held by the host
+      doc3.getElementById('fs-inc').onclick();      // queued behind it
+      await wait(10);
+      phase = 'suspended';
+      h3['plugin.suspended']();
+      releaseFirst();
+      await wait(30);
+      const last = sets[sets.length - 1];
+      check('a queued preference is written while hidden (no resume needed)',
+        sets.length === 2 && last.value === size0 + 2 && last.phase === 'suspended', JSON.stringify(sets));
+      phase = 'resumed';
+      h3['plugin.resumed']();
+      await wait(30);
+      check('…and not written again on resume', sets.length === 2, JSON.stringify(sets));
+      w3.close();
+    }
+
     // "טוען טעמים…": isLoading is true while the first te'amim load is in flight.
     {
       const dt = new JSDOM('<!doctype html><body></body>', { runScripts: 'dangerously' });
