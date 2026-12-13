@@ -1,0 +1,15 @@
+{
+  "name": "siduron-plugin-dev",
+  "private": true,
+  "description": "כלי פיתוח ובדיקות לתוסף סידורון. אינו נארז בחבילת ההתקנה (.otzignore).",
+  "scripts": {
+    "test": "node tools/run-tests.js",
+    "check:data": "node tools/split-data.js --check"
+  },
+  "devDependencies": {
+    "jsdom": "29.1.1"
+  },
+  "engines": {
+    "node": "^20.19.0 || ^22.13.0 || >=24.0.0"
+  }
+}

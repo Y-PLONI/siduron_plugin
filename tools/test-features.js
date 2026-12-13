@@ -18,7 +18,7 @@ const fs = require('fs');
 const zlib = require('zlib');
 const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
-const { JSDOM } = require(path.join(ROOT, 'references/hebcal-build/node_modules/jsdom'));
+const { JSDOM } = require('./lib/jsdom');
 
 let pass = 0, fail = 0;
 function check(label, ok, extra) {

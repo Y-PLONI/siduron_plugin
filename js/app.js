@@ -14,6 +14,7 @@
 
   var STATE = {
     nusach: 'edot_mizrach',     // edot_mizrach | sfard | ashkenaz
+    emVersion: 'tfilon',        // עדות המזרח, תפילות החול: tfilon (תפילון) | smart (הסידור החכם)
     gender: 'male',             // male | female
     isInIsrael: true,           // derived from the city chosen in Otzaria (not a manual toggle)
     city: null,                 // selected city name (from Otzaria's calendar), or null
@@ -28,6 +29,8 @@
     themeFont: '',              // Otzaria's typography.fontFamily (captured from theme)
     themeFontSize: 0,           // Otzaria's typography.fontSize — seeds the size on first run only
     platform: '',               // host OS (from plugin.boot): windows|linux|macos|android|ios
+    pluginVersion: '',          // from plugin.boot (payload.plugin.version) — for the report
+    appVersion: '',             // Otzaria's version (payload.app.version) — for the report
     permissions: null,          // granted permissions (from plugin.boot), or null when unknown
     service: null,              // current service id
     extra: null,                // current extra id (within the תוספות view)
@@ -97,6 +100,11 @@
     { id: 'sfard', he: 'ספרד' },
     { id: 'ashkenaz', he: 'אשכנז' },
   ];
+  // Two versions of the עדות המזרח weekday services (שחרית/מנחה/מעריב): the
+  // Tfilon corpus (data/chunks/weekday, the default) or the smart-siddur
+  // templates assembled by js/assembler.js (data/chunks/fallback). שבת and יום
+  // טוב come from the Otzaria library in both, so they are not affected.
+  var EM_VERSIONS = [['tfilon', 'תפילון'], ['smart', 'הסידור החכם']];
 
   // Flag → badge {label, cls}. Only "display-worthy" flags surface.
   var FLAG_BADGES = {
@@ -181,8 +189,14 @@
     deferredWrites[key] = value;
     flushStorageWrite(key);
   }
+  // Not gated on suspension: this finishes a choice the reader already made, it
+  // is not background work. The host does not evict a hidden tab while one of
+  // its requests is still running (SDK README, "פינוי ושחזור"), so a value queued
+  // behind a write that is in flight when the tab is hidden is written right after
+  // it — instead of waiting for plugin.resumed, which never comes if the tab is
+  // evicted meanwhile (the gap left open in #4).
   function flushStorageWrite(key) {
-    if (liveSuspended || storageWrites[key] || !hasOtzaria() ||
+    if (storageWrites[key] || !hasOtzaria() ||
         !Object.prototype.hasOwnProperty.call(deferredWrites, key)) return;
     var value = deferredWrites[key];
     delete deferredWrites[key];
@@ -677,6 +691,8 @@
     if (interrupted) viewDirty = true;
     var TZ = window.SiduronTeamim;
     if (TZ && TZ.setSuspended) TZ.setSuspended(true);
+    // A preference that is still waiting is written now (see flushStorageWrite).
+    Object.keys(deferredWrites).forEach(flushStorageWrite);
   }
   function onResumed() {
     liveSuspended = false;
@@ -919,11 +935,22 @@
     if (TZ && TZ.cancel) TZ.cancel();
   }
   function currentViewKey() {
-    return JSON.stringify([viewSignature(), STATE.nusach, STATE.gender, STATE.withMinyan,
+    return JSON.stringify([viewSignature(), STATE.nusach, STATE.emVersion, STATE.gender, STATE.withMinyan,
       STATE.purimDate, STATE.divineName, STATE.teamim]);
   }
   function ownsView(generation, key) {
     return generation === viewGeneration && key === requestedViewKey && key === currentViewKey();
+  }
+
+  // The "הסידור החכם" version of עדות המזרח: a weekday service that no שבת / יום
+  // טוב route takes over, assembled from the smart-siddur templates.
+  function smartSiddurRoute(id, yomtovSvc, shabbatSvc) {
+    var S = window.SiduronServices;
+    if (STATE.nusach !== 'edot_mizrach' || STATE.emVersion !== 'smart' || !SERVICE_TO_TFILON[id]) return false;
+    if (!window.SiduronAssembler || !S) return false;
+    if (yomtovSvc && S.hasYomtov(STATE.nusach, yomtovSvc)) return false;
+    if (shabbatSvc && S.hasShabbat(STATE.nusach, shabbatSvc)) return false;
+    return true;
   }
 
   // One owner per requested view, including while a shared chunk/verse request
@@ -957,9 +984,13 @@
     var contentEl = document.getElementById('content'), S = window.SiduronServices;
     var flags = flagsForService(id), tfilonSvc = SERVICE_TO_TFILON[id];
     var yomtovSvc = yomtovServiceKey(id, flags), shabbatSvc = shabbatServiceKey(id, flags);
+    var smart = smartSiddurRoute(id, yomtovSvc, shabbatSvc);
     var keys = [];
     if (S) {
-      if (svc.extras) {
+      if (smart) {
+        // The smart-siddur corpus is the `fallback` chunk (catalog), or inline (tests/preview).
+        keys = window.SiduronData && window.SiduronData.has('fallback') ? ['fallback'] : [];
+      } else if (svc.extras) {
         var E = window.SiduronExtras;
         var extraKey = STATE.extra && E && E.dataKey && E.dataKey(STATE.extra, STATE.nusach);
         if (extraKey) keys = [extraKey];
@@ -987,6 +1018,8 @@
         result = S.renderYomtov(STATE.nusach, yomtovSvc, flags);
       } else if (shabbatSvc && S && S.hasShabbat(STATE.nusach, shabbatSvc)) {
         result = S.renderShabbat(STATE.nusach, shabbatSvc, flags);
+      } else if (smart) {
+        result = window.SiduronRender.render(window.SiduronAssembler.assemble(svc.template(STATE.nusach), userContext(), flags));
       } else if (tfilonSvc && S && S.has(STATE.nusach, tfilonSvc)) {
         if (TZ && STATE.teamim && TZ.isActive(STATE.nusach, tfilonSvc)) {
           var teamimPromise = TZ.prefetch(STATE.nusach, tfilonSvc);
@@ -1263,7 +1296,7 @@
   var settingsSignature = '';
   function buildSettings(force) {
     if (liveSuspended || (!force && !panelIsOpen('panel-settings'))) return;
-    var signature = JSON.stringify([STATE.nusach, STATE.gender, STATE.purimDate, STATE.fontFamily,
+    var signature = JSON.stringify([STATE.nusach, STATE.emVersion, STATE.gender, STATE.purimDate, STATE.fontFamily,
       STATE.textWidth, STATE.customDate, localIso(new Date()), STATE.city, STATE.country, STATE.platform,
       STATE.permissions, STATE.divineName, STATE.withMinyan, STATE.teamim, STATE.fontSize,
       window.SiduronTeamim && window.SiduronTeamim.failedBooks()]);
@@ -1272,6 +1305,11 @@
     // Nusach
     buildSegment('set-nusach', NUSACHIM.map(function (n) { return [n.id, n.he]; }), STATE.nusach,
       function (v) { STATE.nusach = v; storageSet('nusach', v); buildSettings(); rerender(); });
+    // Version of עדות המזרח — offered only while that nusach is selected.
+    var emRow = document.getElementById('row-em-version');
+    if (emRow) emRow.hidden = STATE.nusach !== 'edot_mizrach';
+    buildSegment('set-em-version', EM_VERSIONS, STATE.emVersion,
+      function (v) { STATE.emVersion = v; storageSet('emVersion', v); buildSettings(); rerender(); });
     // Gender
     buildSegment('set-gender', [['male', 'זכר'], ['female', 'נקבה']], STATE.gender,
       function (v) { STATE.gender = v; storageSet('gender', v); buildSettings(); rerender(); });
@@ -1354,6 +1392,7 @@
       tn.classList.toggle('warn', STATE.teamim && (!tOk || failed.length > 0 || STATE.nusach !== 'ashkenaz'));
     }
     var fv = document.getElementById('fs-val'); if (fv) fv.textContent = String(STATE.fontSize);
+    buildReportCard();
   }
   function setToggle(id, on, onChange) {
     var el = document.getElementById(id); if (!el) return;
@@ -1488,6 +1527,108 @@
     } else {
       call('ui.showError', { message: shortcutErrorMessage(err) });
     }
+  }
+
+  /* ────────────── דיווח על תקלה (feedback.report) ────────────── */
+  // Otzaria 0.9.97+, no permission: the host shows its own dialog with the full
+  // text and the reply address, and sends it to otzaria.org, which forwards it
+  // to the plugin's developer ('sent' / 'queued' offline / 'cancelled'). The SDK
+  // carries text only (≤ 5000 chars) — no screenshot or attachment — so the
+  // state a screenshot would show is described in words instead.
+  var REPORT_TYPES = [['bug', 'תקלה'], ['content', 'טעות בנוסח'], ['other', 'אחר']];
+  var REPORT_MAX = 5000;
+  var reportType = 'bug', reportDiag = true, reportBusy = false;
+  function labelOf(list, id) {
+    for (var i = 0; i < list.length; i++) if ((list[i].id || list[i][0]) === id) return list[i].he || list[i][1];
+    return id;
+  }
+  // The section heading the reader is looking at: the last one above the top of the reader.
+  function visibleSection() {
+    var sc = document.getElementById('reader-scroll');
+    var heads = document.querySelectorAll('#content .s-section');
+    if (!sc || !heads.length) return '';
+    var top = sc.getBoundingClientRect().top + 8, found = heads[0];
+    for (var i = 0; i < heads.length; i++) {
+      if (heads[i].getBoundingClientRect().top <= top) found = heads[i]; else break;
+    }
+    return found.textContent.trim();
+  }
+  function hebrewDate(df) {
+    try { return df && df.hd ? df.hd.renderGematriya(true) : ''; } catch (e) { return ''; }
+  }
+  // What a screenshot would have shown, in plain words (no personal data beyond
+  // the city chosen in Otzaria — and the user sees all of it before sending).
+  function reportDiagnostics() {
+    var now = new Date(), svc = serviceById(STATE.service);
+    function p2(n) { return (n < 10 ? '0' : '') + n; }
+    var view = svc ? svc.he : '—';
+    if (STATE.service === 'extras' && STATE.extra && window.SiduronExtras) {
+      var list = window.SiduronExtras.list();
+      for (var i = 0; i < list.length; i++) if (list[i].id === STATE.extra) view += ' · ' + list[i].title;
+    }
+    var nusach = labelOf(NUSACHIM, STATE.nusach) + (STATE.nusach === 'edot_mizrach' ? ' (' + labelOf(EM_VERSIONS, STATE.emVersion) + ')' : '');
+    var flags = (STATE.dayFlags && STATE.dayFlags.flags || []).filter(function (f) { return !/^(gender_|day_|with_minyan|in_israel|not_in_israel)/.test(f); });
+    var lines = [
+      '— פרטי מצב (נוספו אוטומטית) —',
+      'סידורון ' + (STATE.pluginVersion || '?') + ' · אוצריא ' + (STATE.appVersion || '?') + ' · ' + (STATE.platform || '?'),
+      'שעון המערכת: ' + localIso(now) + ' ' + p2(now.getHours()) + ':' + p2(now.getMinutes()) +
+        (STATE.customDate ? ' · יום שנבחר ידנית: ' + STATE.customDate : ''),
+      'היום ההלכתי: ' + hebrewDate(STATE.dayFlags) + (STATE.date ? ' (' + localIso(STATE.date) + ')' : '') +
+        (STATE.dayAdvanced ? ' · אחרי השקיעה' : '') +
+        (STATE.service === 'maariv' && STATE.maarivDate ? ' · ערבית של ' + hebrewDate(STATE.maarivFlags) : ''),
+      'תפילה: ' + view + ' · נוסח: ' + nusach + ' · ' + (STATE.gender === 'female' ? 'מתפללת' : 'מתפלל') +
+        ' · ' + (STATE.withMinyan ? 'במניין' : 'ביחידות'),
+      'מיקום: ' + (locationLabel() || 'לא ידוע') + ' · ' + (STATE.isInIsrael ? 'ארץ ישראל' : 'חו״ל'),
+      'הקטע על המסך: ' + (visibleSection() || '—'),
+      'דגלים: ' + flags.join(' '),
+      'תצוגה: שם ה׳ ' + STATE.divineName + ' · גופן ' + STATE.fontSize + ' · רוחב ' + STATE.textWidth +
+        (STATE.teamim ? ' · טעמים' : ''),
+    ];
+    return lines.join('\n');
+  }
+  function reportDetails(text) {
+    var diag = reportDiag ? '\n\n' + reportDiagnostics() : '';
+    var room = REPORT_MAX - diag.length;
+    return (text.length > room ? text.slice(0, room - 1) + '…' : text) + diag;
+  }
+  function reportErrorMessage(err) {
+    var msg = rpcErrorText(err), cat = errCategory(err);
+    if (cat === 'unsupported' || /unknown_method|unknown method|unknown action|not implemented/i.test(msg)) {
+      return 'הגרסה של אוצריא אצלכם אינה תומכת עדיין בדיווח מתוך תוסף. עדכנו את אוצריא ונסו שוב.' + errDetail(msg);
+    }
+    if (/invalid_params/.test(msg)) return 'כתבו בקצרה מה קרה, ונסו שוב.';
+    return 'הדיווח לא נשלח.' + errDetail(msg);
+  }
+  async function sendReport() {
+    var field = document.getElementById('set-report-text'), btn = document.getElementById('set-report-send');
+    var text = field ? field.value.trim() : '';
+    if (!text) {
+      if (field) field.focus();
+      call('ui.showWarning', { message: 'כתבו בקצרה מה קרה — למשל באיזו תפילה ובאיזה קטע.' });
+      return;
+    }
+    if (reportBusy) return;
+    reportBusy = true;
+    if (btn) btn.disabled = true;
+    // Not via call(): its null hides why a report failed.
+    var out = await callWithError('feedback.report', { details: reportDetails(text), reportType: reportType });
+    reportBusy = false;
+    if (btn) btn.disabled = false;
+    if (out.error) { call('ui.showError', { message: reportErrorMessage(out.error) }); return; }
+    if (out.data === 'cancelled') return;                 // closed in the host's dialog — keep the draft
+    if (field) field.value = '';
+    call('ui.showSuccess', { message: out.data === 'queued'
+      ? 'הדיווח נשמר, ויישלח כשיהיה חיבור לרשת. תודה!'
+      : 'הדיווח נשלח. תודה!' });
+  }
+  function buildReportCard() {
+    var card = document.getElementById('card-report');
+    if (card) card.hidden = !hasOtzaria();
+    if (!card || card.hidden) return;
+    buildSegment('set-report-type', REPORT_TYPES, reportType, function (v) { reportType = v; buildReportCard(); });
+    setToggle('set-report-diag', reportDiag, function (v) { reportDiag = v; });
+    var btn = document.getElementById('set-report-send');
+    if (btn) btn.onclick = sendReport;
   }
 
   /* ────────────── כיוון תפילה (תוסף נפרד) ────────────── */
@@ -1640,6 +1781,7 @@
   function oneOf(list) { return function (v) { return list.indexOf(v) >= 0 ? v : undefined; }; }
   var STORED_SETTINGS = {
     nusach: oneOf(NUSACHIM.map(function (n) { return n.id; })),
+    emVersion: oneOf(EM_VERSIONS.map(function (v) { return v[0]; })),
     gender: oneOf(['male', 'female']),
     withMinyan: function (v) { return typeof v === 'boolean' ? v : undefined; },
     teamim: function (v) { return v === true; },
@@ -1768,24 +1910,63 @@
     // Direction-aware: scrolling DOWN collapses, scrolling UP (even slightly)
     // restores it immediately — no need to return to the very top.
     var sc = document.getElementById('reader-scroll');
-    if (sc) {
-      var collapsed = false;
-      var lastTop = 0;
-      sc.addEventListener('scroll', function () {
-        var top = sc.scrollTop;
-        var delta = top - lastTop;
-        var should = collapsed;
-        if (top <= 36) {
-          should = false;          // near the top → always expanded
-        } else if (delta > 4) {
-          should = true;           // scrolling down → collapse
-        } else if (delta < -4) {
-          should = false;          // scrolling up → expand
-        }
-        if (should !== collapsed) { collapsed = should; document.body.classList.toggle('scrolled', should); }
-        lastTop = top;
-      });
-    }
+    if (sc) wireHeaderCollapse(sc);
+  }
+
+  // Collapsing the header makes #reader-scroll taller, so its largest scrollTop
+  // shrinks. At the end of a prayer the browser then moves scrollTop back by
+  // itself; read as "the reader scrolled up", that expanded the header again,
+  // which shrank the reader, and the next wheel step collapsed it — a jitter
+  // at the bottom. The same happened with the elastic overscroll on macOS.
+  // So: a scroll while the reader's height is changing (the header's .2s
+  // transition) is layout, not the reader — it only resets the baseline; the
+  // position is clamped to the real range (overscroll); and the header does
+  // not collapse when the text is too short to stay scrolled after collapsing.
+  var HEADER_SETTLE_MS = 260;          // the header's .2s transition + a frame
+  var COLLAPSE_MIN_OVERFLOW = 48;      // px still scrollable after collapsing
+  function clockMs() {
+    return window.performance && performance.now ? performance.now() : new Date().getTime();
+  }
+  // Height the reader gains when the header collapses: the badges and tabs with their margins.
+  function collapsibleHeight() {
+    var h = 0;
+    ['hdr-badges', 'tabs'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      var cs = window.getComputedStyle ? getComputedStyle(el) : null;
+      h += el.offsetHeight + (cs ? (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0) : 0);
+    });
+    return h;
+  }
+  function wireHeaderCollapse(sc) {
+    var collapsed = false, lastTop = 0, settleUntil = 0;
+    sc.addEventListener('scroll', function () {
+      var client = sc.clientHeight, height = sc.scrollHeight, top = sc.scrollTop;
+      // No layout (a test DOM) reports 0 for both — then the raw value is all there is.
+      if (height) top = Math.max(0, Math.min(top, height - client));
+      var now = clockMs(), delta = top - lastTop;
+      // Moving up and landing exactly on the end is never the reader scrolling
+      // (scrolling up leaves the end): the browser pulled scrollTop back because
+      // the reader grew or the text shrank (a <details> closed), or the elastic
+      // bounce returned. (Idea from the fix in PR #6.)
+      var pulledBack = delta < 0 && height && top >= height - client - 1;
+      if (now < settleUntil || pulledBack) { lastTop = top; return; }
+      var should = collapsed;
+      if (top <= 36) {
+        should = false;          // near the top → always expanded
+      } else if (delta > 4) {
+        should = true;           // scrolling down → collapse
+      } else if (delta < -4) {
+        should = false;          // scrolling up → expand
+      }
+      if (should && !collapsed && height && height - client - collapsibleHeight() < COLLAPSE_MIN_OVERFLOW) should = false;
+      if (should !== collapsed) {
+        collapsed = should;
+        document.body.classList.toggle('scrolled', should);
+        settleUntil = now + HEADER_SETTLE_MS;
+      }
+      lastTop = top;
+    }, { passive: true });
   }
 
   // Standalone (no Otzaria): inject a date simulator bar for QA/preview.
@@ -1873,6 +2054,8 @@
   if (typeof window.Otzaria !== 'undefined' && window.Otzaria.on) {
     window.Otzaria.on('plugin.boot', function (payload) {
       if (payload && payload.app && payload.app.platform) STATE.platform = payload.app.platform;
+      if (payload && payload.app && typeof payload.app.version === 'string') STATE.appVersion = payload.app.version;
+      if (payload && payload.plugin && typeof payload.plugin.version === 'string') STATE.pluginVersion = payload.plugin.version;
       if (payload && Array.isArray(payload.permissions)) setGrantedPermissions(payload.permissions);
       restoredView = parseRestoreState(payload && payload.restore);
       applyTheme(payload && payload.theme);
@@ -1935,6 +2118,9 @@
       yomtovServiceKey: yomtovServiceKey,
       pickServiceByTime: pickServiceByTime,
       shortcutErrorMessage: shortcutErrorMessage,
+      reportDiagnostics: reportDiagnostics,
+      reportDetails: reportDetails,
+      reportErrorMessage: reportErrorMessage,
       kivunErrorMessage: kivunErrorMessage,
       updateKivunButton: updateKivunButton,
       maarivNightLabel: maarivNightLabel,

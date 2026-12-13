@@ -167,6 +167,15 @@ body { overflow: hidden; -webkit-user-select: none; user-select: none; }
 }
 @media (hover: hover) { .date-field:hover { background-image: linear-gradient(var(--state-hover), var(--state-hover)); } }
 .date-field:focus { background: var(--field-fill-hover); border-color: var(--color-primary); }
+/* Multi-line field (the report text) — same fill and focus as .date-field. */
+.text-field {
+  width: 100%; box-sizing: border-box; min-height: calc(var(--field-h) * 2.5); resize: vertical;
+  border: 1px solid transparent; border-radius: var(--radius);
+  background: var(--field-fill); color: var(--color-on-surface);
+  font-family: inherit; font-size: .9375rem; line-height: 1.5; padding: 8px 12px; text-align: start;
+}
+.text-field:focus { background: var(--field-fill-hover); border-color: var(--color-primary); }
+.set-action:disabled { opacity: .6; cursor: default; }
 .badge.b-ghost  { background: transparent; color: var(--color-on-surface-variant); border: 1px solid var(--color-outline-variant); }
 
 /* ── Tabs ── */
@@ -181,7 +190,9 @@ body { overflow: hidden; -webkit-user-select: none; user-select: none; }
 .tab.active { color: var(--color-primary); border-bottom-color: var(--color-primary); }
 
 /* ── Reader ── */
-.reader-scroll { flex: 1 1 auto; overflow-y: auto; padding: 8px 0 80px; background: var(--surface-reader); }
+/* overscroll-behavior: no elastic bounce/scroll chaining at the ends — the bounce
+   reported positions past the end and toggled the collapsing header (wireHeaderCollapse). */
+.reader-scroll { flex: 1 1 auto; overflow-y: auto; overscroll-behavior-y: none; padding: 8px 0 80px; background: var(--surface-reader); }
 .service-title {
   text-align: center; font-size: 1.375rem; font-weight: 700; margin: 16px 0 4px;
   color: var(--color-primary); font-family: var(--font-main);
@@ -323,6 +334,8 @@ body { overflow: hidden; -webkit-user-select: none; user-select: none; }
 .settings-row { padding: var(--space-smd) var(--space-md); }
 .settings-row.stacked { display: flex; flex-direction: column; gap: 12px; }
 .settings-row.toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+/* A row offered only in some states (גרסת עדות המזרח): `hidden` must win over display:flex. */
+.settings-row[hidden] { display: none; }
 .settings-row-title    { font-size: 1rem; }
 .settings-row-subtitle { font-size: .75rem; color: var(--color-on-surface-variant); margin-top: 2px; }
 .settings-row-subtitle.warn { color: var(--color-error); }
@@ -454,6 +467,13 @@ body { overflow: hidden; -webkit-user-select: none; user-select: none; }
 .s-special {
   margin: 8px 0; padding: 8px 12px; border-radius: var(--radius-sm);
   background: var(--color-primary-subtle); border-inline-start: 3px solid var(--color-primary);
+}
+/* Inline variant note printed by the seforim.db siddurim (שבת / יום טוב):
+   "האל <em>בעש"ת המלך</em> הקדוש", "<em>לשבת:</em> …" — read as a rubric, the
+   same voice as .s-instruction, never as words of the prayer. */
+.prayer em {
+  font-family: var(--font-ui); font-size: .72em; font-style: normal; font-weight: 600;
+  color: var(--color-on-surface-variant);
 }
 /* Marks a section skipped because it may only be said with a מניין — the reader
    sees why a familiar part is missing instead of an unexplained gap. */

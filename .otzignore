@@ -8,6 +8,10 @@
 
 # כלי פיתוח: build לנתונים (data/*.js מקומפלים ונשמרים ב-git) וטסטים — לא נטענים בזמן ריצה.
 /tools/
+# תלויות ובדיקות פיתוח (npm test) — package.json/lockfile ו-node_modules.
+/package.json
+/package-lock.json
+/node_modules/
 
 # מקורות ותוצרי עבודה מקומיים (לא ב-git, אבל קיימים בבנייה מקומית).
 /smart-siddur/

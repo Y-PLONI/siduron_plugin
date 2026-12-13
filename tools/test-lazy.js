@@ -25,7 +25,7 @@ const vm = require('vm');
 const { spawnSync } = require('child_process');
 const { pathToFileURL } = require('url');
 const ROOT = path.resolve(__dirname, '..');
-const { JSDOM, VirtualConsole } = require(path.join(ROOT, 'references/hebcal-build/node_modules/jsdom'));
+const { JSDOM, VirtualConsole } = require('./lib/jsdom');
 
 let pass = 0, fail = 0;
 function check(name, cond, extra) {
@@ -66,6 +66,7 @@ async function bootPage(opts) {
         w.Otzaria = {
           on(ev, fn) { handlers[ev] = fn; },
           call(m, p) {
+            if (opts.calls) opts.calls.push([m, p]);
             if (m === 'plugin.setRestoreState') return Promise.resolve({ success: true, data: true });
             if (m === 'app.getGrantedPermissions') return Promise.resolve({ success: true, data: { permissions: [] } });
             return Promise.resolve({ success: true, data: null });
@@ -224,6 +225,53 @@ async function pick(P, iso, nusach, service) {
     P.handlers['plugin.suspended'](); P.handlers['plugin.resumed']();
     await wait(50);
     check('a resume with nothing interrupted keeps the painted view', P.doc.querySelector('#content .prayer') === prayer);
+    check('no runtime errors', P.errs.length === 0, P.errs.join(' | '));
+    P.win.close();
+  }
+
+  console.log('\n── גרסת עדות המזרח: תפילון / הסידור החכם ──');
+  {
+    const calls = [];
+    const P = await bootPage({ host: true, calls });
+    const S = P.win.SiduronApp.state;
+    const txt = () => P.doc.getElementById('content').textContent.replace(/[֑-ׇ]/g, '');
+    const navLabels = () => S.nav.map(n => n.label.replace(/[֑-ׇ]/g, ''));
+    const after = (labels, a) => labels[labels.indexOf(a) + 1];
+    const before = (labels, a) => labels[labels.indexOf(a) - 1];
+    const row = P.doc.getElementById('row-em-version');
+    await pick(P, '2026-12-14', 'sfard', 'shacharit'); await until(() => rendered(P));
+    P.doc.getElementById('btn-settings').onclick();
+    check('ספרד: אין בחירת גרסה', row.hidden === true);
+    P.doc.querySelector('#set-nusach [data-val="edot_mizrach"]').click();
+    await until(() => rendered(P) && S.nusach === 'edot_mizrach');
+    check('עדות המזרח: בחירת הגרסה מוצגת, ברירת המחדל תפילון', row.hidden === false &&
+      P.doc.querySelector('#set-em-version [data-val="tfilon"]').classList.contains('active'));
+    check('תפילון (יום ב\'): מקטע החול של תפילון, עם תחנון של שני וחמישי', count(P, 'weekday/edot_mizrach/shacharit') >= 1 &&
+      txt().indexOf('אנשי אמונה') >= 0 && count(P, 'fallback') === 0);
+    P.doc.querySelector('#set-em-version [data-val="smart"]').click();
+    check('הסידור החכם: נטען מקטע fallback ומוצג', await until(() => rendered(P) && count(P, 'fallback') === 1));
+    const mon = navLabels();
+    check('הסידור החכם (יום ב\'): וידוי וי"ג מידות ותחנון של שני וחמישי', mon.some(l => /וידוי/.test(l)) &&
+      txt().indexOf('תמהנו מרעות') >= 0 && txt().indexOf('אנשי אמונה') < 0, mon.join(' | '));
+    check('הסידור החכם (יום ב\'): ברכו לפני יוצר אור, ואין ברכו בסוף (יש קריאת התורה)',
+      after(mon, 'חצי קדיש') === 'ברכו' && before(mon, 'עלינו לשבח') !== 'ברכו', mon.join(' | '));
+    check('הבחירה נשמרת', calls.some(c => c[0] === 'storage.set' && c[1].key === 'emVersion' && c[1].value === 'smart'));
+    await pick(P, '2026-12-15', null, 'shacharit'); await until(() => rendered(P));
+    const tue = navLabels();
+    check('הסידור החכם (יום ג\'): בלי תחנון של שני וחמישי, וברכו בסוף', txt().indexOf('תמהנו מרעות') < 0 &&
+      before(tue, 'עלינו לשבח') === 'ברכו', tue.join(' | '));
+    await pick(P, '2026-12-19', null, 'shacharit'); await until(() => rendered(P));
+    check('שבת: אותה תפילת שבת בשתי הגרסאות (מקטע השבת)', count(P, 'shabbat/edot_mizrach/shacharit') === 1 &&
+      count(P, 'fallback') === 1);
+    await pick(P, '2026-12-14', null, 'mincha'); await until(() => rendered(P));
+    check('הסידור החכם: גם מנחה ומעריב', count(P, 'weekday/edot_mizrach/mincha') === 0 && /מנחה/.test(P.doc.getElementById('hdr-title').textContent));
+    P.doc.querySelector('#set-em-version [data-val="tfilon"]').click();
+    await until(() => rendered(P) && S.emVersion === 'tfilon');
+    check('חזרה לתפילון: מקטע מנחה של תפילון', await until(() => rendered(P) && count(P, 'weekday/edot_mizrach/mincha') === 1));
+    P.doc.querySelector('#set-em-version [data-val="smart"]').click();
+    P.doc.querySelector('#set-nusach [data-val="ashkenaz"]').click();
+    await until(() => rendered(P) && S.nusach === 'ashkenaz');
+    check('נוסח אחר עם "הסידור החכם" שמור: הגרסה אינה חלה עליו', count(P, 'weekday/ashkenaz/mincha') === 1 && row.hidden === true);
     check('no runtime errors', P.errs.length === 0, P.errs.join(' | '));
     P.win.close();
   }

@@ -6,7 +6,7 @@
 const path = require('path');
 const fs = require('fs');
 const ROOT = path.resolve(__dirname, '..');
-const { JSDOM } = require(path.join(ROOT, 'references/hebcal-build/node_modules/jsdom'));
+const { JSDOM } = require('./lib/jsdom');
 
 const dom = new JSDOM(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'),
   { runScripts: 'dangerously', url: 'file://' + ROOT + '/index.html' });
@@ -128,6 +128,7 @@ setTimeout(async function () {
 
   // Desktop shortcut (shortcut.create) — gated to desktop platforms.
   check('shortcut card hidden off-desktop', doc.getElementById('card-shortcut').hidden === true);
+  check('report card hidden without Otzaria (standalone preview)', doc.getElementById('card-report').hidden === true);
   const sdkCalls = [];
   win.Otzaria = {
     call: (m, p) => { sdkCalls.push([m, p]); return Promise.resolve({ success: true, data: m === 'shortcut.create' ? { created: true, path: '~/Desktop/סידורון.webloc' } : null }); },

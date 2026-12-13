@@ -5,13 +5,13 @@
  *   - another day can be picked by hand; it is clearly marked and never saved
  *   - "today" moves on by itself (liveStale) at שקיעה / midnight / עלות השחר
  *
- * Run: node tools/test-today.js   (needs references/hebcal-build/node_modules/jsdom)
+ * Run: node tools/test-today.js   (jsdom: `npm ci`, see tools/lib/jsdom.js)
  */
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
-const { JSDOM } = require(path.join(ROOT, 'references/hebcal-build/node_modules/jsdom'));
+const { JSDOM } = require('./lib/jsdom');
 
 let pass = 0, fail = 0;
 function check(label, ok, extra) {
@@ -257,7 +257,7 @@ setTimeout(async function () {
       await wait(250);
       const st = w2.SiduronApp.state;
       const ex = w2.SiduronExtras && w2.SiduronExtras.list()[0];
-      const out = { inIsrael: st.isInIsrael, country: st.country, city: st.city, nusach: st.nusach, gender: st.gender, textWidth: st.textWidth, fontSize: st.fontSize, fontFamily: st.fontFamily, withMinyan: st.withMinyan, divine: st.divineName, service: st.service, extra: st.extra, errs: errs.length, firstExtra: ex && ex.id };
+      const out = { inIsrael: st.isInIsrael, country: st.country, city: st.city, nusach: st.nusach, emVersion: st.emVersion, gender: st.gender, textWidth: st.textWidth, fontSize: st.fontSize, fontFamily: st.fontFamily, withMinyan: st.withMinyan, divine: st.divineName, service: st.service, extra: st.extra, errs: errs.length, firstExtra: ex && ex.id };
       Object.defineProperty(out, 'h2', { value: h2 }); Object.defineProperty(out, 'win2', { value: w2 });
       if (!keepOpen) w2.close();
       return out;
@@ -282,16 +282,29 @@ setTimeout(async function () {
       check('restore: ' + label + ' → normal open', r.service === base.service && r.errs === 0, JSON.stringify(r));
     }
 
+    // Location fallback: calendar.getCities unavailable → data/locations.js (generated
+    // from Otzaria's own list) still knows the diaspora cities added there.
+    for (const [city, country] of [['ברוקלין', 'ארצות הברית'], ['אנטוורפן', 'בלגיה'], ['מאנסי', 'ארצות הברית']]) {
+      const loc = await bootWith(undefined, m => (m === 'calendar.getCities' ? new Error('x') : undefined) ||
+        (m === 'settings.get' ? city : undefined));
+      check('location fallback without calendar.getCities: ' + city + ' → חו"ל (' + country + ')',
+        loc.city === city && loc.country === country && loc.inIsrael === false, JSON.stringify(loc));
+    }
+    const host = await bootWith(undefined, (m, p) => m === 'calendar.getCities'
+      ? [{ name: 'ברוקלין', country: 'ארצות הברית', inIsrael: false, lat: 40.6, lng: -73.9, elevation: 0, timezone: 'America/New_York' }]
+      : (m === 'settings.get' && p.key === 'key-selected-city' ? 'ברוקלין' : undefined));
+    check('location from the host (calendar.getCities): its own inIsrael wins', host.inIsrael === false && host.country === 'ארצות הברית', JSON.stringify(host));
+
     // Stored settings: valid values load, anything unexpected keeps the default.
     const stored = obj => (m, p) => (m === 'storage.get' && p && p.key in obj ? obj[p.key] : undefined);
     const dflt = await bootWith(undefined, stored({}));
-    r = await bootWith(undefined, stored({ nusach: 'sfard', gender: 'female', textWidth: '920', fontSize: 30, fontFamily: 'KeterYG', withMinyan: false, divineName: 'hashem' }));
+    r = await bootWith(undefined, stored({ nusach: 'sfard', gender: 'female', textWidth: '920', fontSize: 30, fontFamily: 'KeterYG', withMinyan: false, divineName: 'hashem', emVersion: 'smart' }));
     check('stored settings load as before', r.nusach === 'sfard' && r.gender === 'female' && r.textWidth === '920' && r.fontSize === 30 &&
-      r.fontFamily === 'KeterYG' && r.withMinyan === false && r.divine === 'hashem', JSON.stringify(r));
-    r = await bootWith(undefined, stored({ nusach: 'klingon', gender: 7, textWidth: 'huge', fontSize: 'big', fontFamily: "x';}body{", withMinyan: 'yes', divineName: 'nope' }));
+      r.fontFamily === 'KeterYG' && r.withMinyan === false && r.divine === 'hashem' && r.emVersion === 'smart', JSON.stringify(r));
+    r = await bootWith(undefined, stored({ nusach: 'klingon', gender: 7, textWidth: 'huge', fontSize: 'big', fontFamily: "x';}body{", withMinyan: 'yes', divineName: 'nope', emVersion: 'other' }));
     check('unexpected stored values fall back to the defaults',
       r.nusach === dflt.nusach && r.gender === dflt.gender && r.textWidth === dflt.textWidth && r.fontSize === dflt.fontSize &&
-      r.fontFamily === dflt.fontFamily && r.withMinyan === dflt.withMinyan && r.divine === dflt.divine && r.errs === 0, JSON.stringify(r) + ' vs ' + JSON.stringify(dflt));
+      r.fontFamily === dflt.fontFamily && r.withMinyan === dflt.withMinyan && r.divine === dflt.divine && r.emVersion === 'tfilon' && r.errs === 0, JSON.stringify(r) + ' vs ' + JSON.stringify(dflt));
     // storage.set failing (rejected or success:false) never becomes an unhandled rejection.
     const unhandled = [];
     const onUnhandled = e => unhandled.push(String(e));
@@ -312,6 +325,114 @@ setTimeout(async function () {
     process.off('unhandledRejection', onUnhandled);
     check('a failing storage.set is not an unhandled rejection', unhandled.length === 0, unhandled.join('|'));
     check('a failing storage.set is logged', warns.some(w => /storage\.set\(gender\)/.test(w)), warns.join('|'));
+
+    // A preference queued behind a write in flight is written while the tab is
+    // hidden — not only on plugin.resumed, which an evicted tab never gets.
+    {
+      const d3 = new JSDOM(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'),
+        { runScripts: 'dangerously', url: 'file://' + ROOT + '/index.html' });
+      const w3 = d3.window, doc3 = w3.document, h3 = {}, sets = [];
+      let releaseFirst = null, phase = 'visible';
+      w3.Otzaria = {
+        call: (m, p) => {
+          if (m === 'storage.set' && p.key === 'fontSize') {
+            sets.push({ value: p.value, phase });
+            if (!releaseFirst) return new Promise(res => { releaseFirst = () => res({ success: true, data: true }); });
+          }
+          return Promise.resolve({ success: true, data: null });
+        },
+        on: (ev, fn) => { h3[ev] = fn; }, off() {},
+      };
+      ['vendor/hebcal.js', 'data/siddur-data.js', 'data/services-data.js', 'data/locations.js', 'js/calendar.js',
+        'js/assembler.js', 'js/render.js', 'js/services.js', 'js/extras.js', 'js/app.js'].forEach(f => {
+        const sc = doc3.createElement('script');
+        sc.textContent = fs.readFileSync(path.join(ROOT, f), 'utf8');
+        doc3.body.appendChild(sc);
+      });
+      h3['plugin.boot']({ app: { platform: 'windows' }, permissions: [] });
+      await wait(250);
+      const size0 = w3.SiduronApp.state.fontSize;
+      doc3.getElementById('fs-inc').onclick();      // write #1 — held by the host
+      doc3.getElementById('fs-inc').onclick();      // queued behind it
+      await wait(10);
+      phase = 'suspended';
+      h3['plugin.suspended']();
+      releaseFirst();
+      await wait(30);
+      const last = sets[sets.length - 1];
+      check('a queued preference is written while hidden (no resume needed)',
+        sets.length === 2 && last.value === size0 + 2 && last.phase === 'suspended', JSON.stringify(sets));
+      phase = 'resumed';
+      h3['plugin.resumed']();
+      await wait(30);
+      check('…and not written again on resume', sets.length === 2, JSON.stringify(sets));
+      w3.close();
+    }
+
+    // דיווח על תקלה (feedback.report): text only, state details attached, host errors explained.
+    {
+      const d4 = new JSDOM(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'),
+        { runScripts: 'dangerously', url: 'file://' + ROOT + '/index.html' });
+      const w4 = d4.window, doc4 = w4.document, h4 = {}, calls4 = [];
+      let reply = { success: true, data: 'sent' };
+      w4.Otzaria = {
+        call: (m, p) => {
+          calls4.push([m, p]);
+          if (m === 'feedback.report') return Promise.resolve(reply);
+          if (m === 'settings.get' && p.key === 'key-selected-city') return Promise.resolve({ success: true, data: 'בני ברק' });
+          return Promise.resolve({ success: true, data: null });
+        },
+        on: (ev, fn) => { h4[ev] = fn; }, off() {},
+      };
+      ['vendor/hebcal.js', 'data/siddur-data.js', 'data/services-data.js', 'data/locations.js', 'js/calendar.js',
+        'js/assembler.js', 'js/render.js', 'js/services.js', 'js/extras.js', 'js/app.js'].forEach(f => {
+        const sc = doc4.createElement('script');
+        sc.textContent = fs.readFileSync(path.join(ROOT, f), 'utf8');
+        doc4.body.appendChild(sc);
+      });
+      h4['plugin.boot']({ plugin: { id: 'com.moshenahari.siduron', version: '9.9.9' }, app: { platform: 'windows', version: '0.9.99' }, permissions: [] });
+      await wait(250);
+      doc4.getElementById('btn-settings').onclick();
+      const card = doc4.getElementById('card-report'), field = doc4.getElementById('set-report-text');
+      const send = () => doc4.getElementById('set-report-send').onclick();
+      const reports = () => calls4.filter(c => c[0] === 'feedback.report');
+      const last = m => calls4.filter(c => c[0] === m).slice(-1)[0];
+      check('report: the card is shown inside Otzaria, with 3 report types', card.hidden === false &&
+        doc4.querySelectorAll('#set-report-type [data-val]').length === 3);
+      field.value = '   ';
+      await send(); await wait(10);
+      check('report: empty text — nothing is sent, the reader is asked to write', reports().length === 0 && !!last('ui.showWarning'));
+      field.value = 'בשחרית מופיע קטע שלא צריך';
+      await send(); await wait(10);
+      let r = reports()[0] && reports()[0][1];
+      check('report: sent as a bug, the text first and the state details after it', !!r && r.reportType === 'bug' &&
+        r.details.indexOf('בשחרית מופיע קטע שלא צריך') === 0 && /— פרטי מצב/.test(r.details), r && r.details.slice(0, 80));
+      check('report: details name the versions, the day, the prayer, the nusach and the city',
+        !!r && /סידורון 9\.9\.9 · אוצריא 0\.9\.99 · windows/.test(r.details) && /היום ההלכתי: /.test(r.details) &&
+        /תפילה: /.test(r.details) && /נוסח: עדות המזרח \(תפילון\)/.test(r.details) && /בני ברק/.test(r.details), r && r.details);
+      check('report: sent → thanks, and the draft is cleared', /נשלח/.test((last('ui.showSuccess') || [0, {}])[1].message) && field.value === '');
+      doc4.querySelector('#set-report-type [data-val="content"]').click();
+      doc4.getElementById('set-report-diag').onclick();          // details off
+      field.value = 'טעות בנוסח';
+      reply = { success: true, data: 'cancelled' };
+      await send(); await wait(10);
+      r = reports()[1][1];
+      check('report: type "טעות בנוסח" → content; details off → the text alone', r.reportType === 'content' && r.details === 'טעות בנוסח', JSON.stringify(r));
+      check('report: cancelled in the host dialog → the draft stays, no thanks', field.value === 'טעות בנוסח' &&
+        calls4.filter(c => c[0] === 'ui.showSuccess').length === 1);
+      reply = { success: false, error: { code: 'error.unknown_method', message: 'Unknown method: feedback.report' } };
+      await send(); await wait(10);
+      check('report: an Otzaria without the API → "update Otzaria", not a generic failure',
+        /עדכנו את אוצריא/.test((last('ui.showError') || [0, {}])[1].message));
+      doc4.getElementById('set-report-diag').onclick();          // details back on
+      field.value = 'א'.repeat(6000);
+      reply = { success: true, data: 'queued' };
+      await send(); await wait(10);
+      r = reports().slice(-1)[0][1];
+      check('report: a long text is cut so text + details fit the 5000-char limit', r.details.length <= 5000 && /— פרטי מצב/.test(r.details), r.details.length);
+      check('report: queued offline → says it will be sent later', /יישלח כשיהיה חיבור/.test((last('ui.showSuccess') || [0, {}])[1].message));
+      w4.close();
+    }
 
     // "טוען טעמים…": isLoading is true while the first te'amim load is in flight.
     {

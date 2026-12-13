@@ -7,3 +7,6 @@ preview.html
 # חבילות ארוזות נבנות ב-CI (publish.yml) ומצורפות ל-GitHub Release
 *.otzplugin
 release/
+
+# תלויות פיתוח (npm ci) — לא בריפו ולא בחבילה
+node_modules/
