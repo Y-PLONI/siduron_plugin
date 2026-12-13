@@ -260,4 +260,7 @@ console.log('Wrote', path.relative(ROOT, OUT), '(' + (bytes / 1024 / 1024).toFix
 console.log('counts:', JSON.stringify(counts));
 console.log('mapping keys:', Object.keys(out.mappings).join(', '));
 console.log('templates:', Object.keys(out.templates).length);
+
+// Fixes to the smart-siddur templates (idempotent) — see tools/apply-siddur-fixes.js.
+require('./apply-siddur-fixes.js');
 if (missing.length) console.log('MISSING (' + missing.length + '):', missing.slice(0, 10).join('\n  '));
