@@ -339,8 +339,14 @@
 
     var upcomingParshah = c.parsha;
 
-    // kriat_hatorah_mon_thu
-    if (f.has(DF.mondayThursday) && upcomingParshah &&
+    // kriat_hatorah_mon_thu — the weekly parsha on a plain Monday/Thursday. Not on
+    // a יום טוב that falls on one (ר"ה, יוה"כ, פסח, שבועות, סוכות, שמ"ע/שמח"ת have
+    // their own reading); ערב פסח carries the `pesach` flag but is a weekday.
+    var ytReading = f.has(DF.roshHashanah) || f.has(DF.yomKippur) || f.has(DF.shavuot) ||
+      f.has(DF.sheminiAtzeret) || f.has(DF.simchatTorah) ||
+      (f.has(DF.pesach) && !f.has(DF.erevPesach) && !f.has(DF.cholHamoedPesach)) ||
+      (f.has(DF.sukkot) && !f.has(DF.cholHamoedSukkot));
+    if (f.has(DF.mondayThursday) && upcomingParshah && !ytReading &&
         !f.has(DF.roshChodesh) && !f.has(DF.chanukah) && !f.has(DF.purim) &&
         !f.has(DF.cholHamoedPesach) &&
         !f.has(DF.cholHamoedSukkot) && !f.has(DF.fastDay)) {
@@ -403,7 +409,10 @@
 
     addPurim(c, ctx, yt, f);
 
-    if (yt.has('EREV_PESACH')) { f.add(DF.pesach); f.add(DF.erevPesach); }
+    // ערב פסח הוא יום חול: רק erev_pesach (מזמור לתודה, תענית בכורות). המקור
+    // (smart-siddur) הוסיף גם `pesach`, ומשם יעלה ויבוא "חג המצות", מוסף, קריאת
+    // התורה והניתוב לתפילת יום טוב (yomtovServiceKey) — בשחרית/מנחה/ערבית של יום חול.
+    if (yt.has('EREV_PESACH')) f.add(DF.erevPesach);
     if (yt.has('PESACH')) f.add(DF.pesach);
     if (c.isCholHaMoedPesach) f.add(DF.cholHamoedPesach);
 

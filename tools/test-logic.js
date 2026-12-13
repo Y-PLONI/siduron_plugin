@@ -493,6 +493,26 @@ console.log('\n── ל\' כסלו / ר"ח טבת: אין נוסח ראש הש�
   check('ל\' אדר א\' (ר"ח אדר ב\') — כלול', lk(hIso(30, 'ADAR_I', 5787)));
 })();
 
+console.log('\n── ערב פסח הוא יום חול (לא תפילת יום טוב, לא יעלה ויבוא) ──');
+(function () {
+  const EREV = '2026-04-01';                       // י"ד ניסן תשפ"ו, יום ד'
+  const f = flagsFor(EREV).flags;
+  check('ערב פסח: erev_pesach בלבד — בלי pesach/musaf_day/yaaleh_veyavo/kriat_hatorah',
+    f.indexOf('erev_pesach') >= 0 && ['pesach', 'musaf_day', 'yaaleh_veyavo', 'kriat_hatorah'].every(x => f.indexOf(x) < 0), f.join(' '));
+  const route = vm.runInContext(`JSON.stringify(['shacharit','mincha','maariv'].map(function(s){` +
+    `return SiduronServices.requiredData('sfard', s, SiduronCalendar.flagsFor(new Date(${JSON.stringify(EREV + 'T12:00:00')}),` +
+    `${JSON.stringify(BASE)}));}))`, ctx);
+  check('ערב פסח: התפילות מנותבות לתפילת חול, לא ליום טוב', route === '[[],[],[]]', route);
+  const leaks = [];
+  for (const n of NUSACHIM) for (const svc of ['shacharit', 'mincha', 'arvit']) {
+    const t = plain(render(EREV, n, svc).html);
+    if (/יעלה ויבו|חג המצות|ובראשי חדשיכם/.test(t)) leaks.push(n + ' ' + svc);
+  }
+  check('ערב פסח: אין "יעלה ויבוא"/"חג המצות" בשום נוסח ותפילה', leaks.length === 0, leaks.join(' | '));
+  const yt1 = flagsFor('2026-04-02').flags;
+  check('ט"ו ניסן נשאר יום טוב (pesach, musaf, יעלה ויבוא)', ['pesach', 'musaf_day', 'yaaleh_veyavo'].every(x => yt1.indexOf(x) >= 0));
+})();
+
 console.log('\n── קורפוס שבת (seforim.db): הערות <em>/<br> וחלופות של ראש השנה ──');
 (function () {
   const shab = (iso, nusach, svc, over) => {
