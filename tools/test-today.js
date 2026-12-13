@@ -356,6 +356,71 @@ setTimeout(async function () {
       w3.close();
     }
 
+    // דיווח על תקלה (feedback.report): text only, state details attached, host errors explained.
+    {
+      const d4 = new JSDOM(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'),
+        { runScripts: 'dangerously', url: 'file://' + ROOT + '/index.html' });
+      const w4 = d4.window, doc4 = w4.document, h4 = {}, calls4 = [];
+      let reply = { success: true, data: 'sent' };
+      w4.Otzaria = {
+        call: (m, p) => {
+          calls4.push([m, p]);
+          if (m === 'feedback.report') return Promise.resolve(reply);
+          if (m === 'settings.get' && p.key === 'key-selected-city') return Promise.resolve({ success: true, data: 'בני ברק' });
+          return Promise.resolve({ success: true, data: null });
+        },
+        on: (ev, fn) => { h4[ev] = fn; }, off() {},
+      };
+      ['vendor/hebcal.js', 'data/siddur-data.js', 'data/services-data.js', 'data/locations.js', 'js/calendar.js',
+        'js/assembler.js', 'js/render.js', 'js/services.js', 'js/extras.js', 'js/app.js'].forEach(f => {
+        const sc = doc4.createElement('script');
+        sc.textContent = fs.readFileSync(path.join(ROOT, f), 'utf8');
+        doc4.body.appendChild(sc);
+      });
+      h4['plugin.boot']({ plugin: { id: 'com.moshenahari.siduron', version: '9.9.9' }, app: { platform: 'windows', version: '0.9.99' }, permissions: [] });
+      await wait(250);
+      doc4.getElementById('btn-settings').onclick();
+      const card = doc4.getElementById('card-report'), field = doc4.getElementById('set-report-text');
+      const send = () => doc4.getElementById('set-report-send').onclick();
+      const reports = () => calls4.filter(c => c[0] === 'feedback.report');
+      const last = m => calls4.filter(c => c[0] === m).slice(-1)[0];
+      check('report: the card is shown inside Otzaria, with 3 report types', card.hidden === false &&
+        doc4.querySelectorAll('#set-report-type [data-val]').length === 3);
+      field.value = '   ';
+      await send(); await wait(10);
+      check('report: empty text — nothing is sent, the reader is asked to write', reports().length === 0 && !!last('ui.showWarning'));
+      field.value = 'בשחרית מופיע קטע שלא צריך';
+      await send(); await wait(10);
+      let r = reports()[0] && reports()[0][1];
+      check('report: sent as a bug, the text first and the state details after it', !!r && r.reportType === 'bug' &&
+        r.details.indexOf('בשחרית מופיע קטע שלא צריך') === 0 && /— פרטי מצב/.test(r.details), r && r.details.slice(0, 80));
+      check('report: details name the versions, the day, the prayer, the nusach and the city',
+        !!r && /סידורון 9\.9\.9 · אוצריא 0\.9\.99 · windows/.test(r.details) && /היום ההלכתי: /.test(r.details) &&
+        /תפילה: /.test(r.details) && /נוסח: עדות המזרח \(תפילון\)/.test(r.details) && /בני ברק/.test(r.details), r && r.details);
+      check('report: sent → thanks, and the draft is cleared', /נשלח/.test((last('ui.showSuccess') || [0, {}])[1].message) && field.value === '');
+      doc4.querySelector('#set-report-type [data-val="content"]').click();
+      doc4.getElementById('set-report-diag').onclick();          // details off
+      field.value = 'טעות בנוסח';
+      reply = { success: true, data: 'cancelled' };
+      await send(); await wait(10);
+      r = reports()[1][1];
+      check('report: type "טעות בנוסח" → content; details off → the text alone', r.reportType === 'content' && r.details === 'טעות בנוסח', JSON.stringify(r));
+      check('report: cancelled in the host dialog → the draft stays, no thanks', field.value === 'טעות בנוסח' &&
+        calls4.filter(c => c[0] === 'ui.showSuccess').length === 1);
+      reply = { success: false, error: { code: 'error.unknown_method', message: 'Unknown method: feedback.report' } };
+      await send(); await wait(10);
+      check('report: an Otzaria without the API → "update Otzaria", not a generic failure',
+        /עדכנו את אוצריא/.test((last('ui.showError') || [0, {}])[1].message));
+      doc4.getElementById('set-report-diag').onclick();          // details back on
+      field.value = 'א'.repeat(6000);
+      reply = { success: true, data: 'queued' };
+      await send(); await wait(10);
+      r = reports().slice(-1)[0][1];
+      check('report: a long text is cut so text + details fit the 5000-char limit', r.details.length <= 5000 && /— פרטי מצב/.test(r.details), r.details.length);
+      check('report: queued offline → says it will be sent later', /יישלח כשיהיה חיבור/.test((last('ui.showSuccess') || [0, {}])[1].message));
+      w4.close();
+    }
+
     // "טוען טעמים…": isLoading is true while the first te'amim load is in flight.
     {
       const dt = new JSDOM('<!doctype html><body></body>', { runScripts: 'dangerously' });

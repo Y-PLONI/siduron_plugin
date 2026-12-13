@@ -167,6 +167,15 @@ body { overflow: hidden; -webkit-user-select: none; user-select: none; }
 }
 @media (hover: hover) { .date-field:hover { background-image: linear-gradient(var(--state-hover), var(--state-hover)); } }
 .date-field:focus { background: var(--field-fill-hover); border-color: var(--color-primary); }
+/* Multi-line field (the report text) — same fill and focus as .date-field. */
+.text-field {
+  width: 100%; box-sizing: border-box; min-height: calc(var(--field-h) * 2.5); resize: vertical;
+  border: 1px solid transparent; border-radius: var(--radius);
+  background: var(--field-fill); color: var(--color-on-surface);
+  font-family: inherit; font-size: .9375rem; line-height: 1.5; padding: 8px 12px; text-align: start;
+}
+.text-field:focus { background: var(--field-fill-hover); border-color: var(--color-primary); }
+.set-action:disabled { opacity: .6; cursor: default; }
 .badge.b-ghost  { background: transparent; color: var(--color-on-surface-variant); border: 1px solid var(--color-outline-variant); }
 
 /* ── Tabs ── */

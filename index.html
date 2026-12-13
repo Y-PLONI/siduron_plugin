@@ -179,6 +179,33 @@
         </div>
       </section>
 
+      <!-- דיווח על תקלה: feedback.report (אוצריא 0.9.97+, ללא הרשאה). מוסתר בתצוגה ללא אוצריא. -->
+      <section class="settings-card" id="card-report" hidden>
+        <h3 class="settings-card-title">דיווח על תקלה</h3>
+        <div class="settings-card-body">
+          <div class="settings-row stacked">
+            <div class="settings-row-text">
+              <div class="settings-row-title">מה קרה?</div>
+              <div class="settings-row-subtitle">הדיווח מגיע למפתחי התוסף דרך אתר אוצריא</div>
+            </div>
+            <div class="segmented" id="set-report-type" role="group" aria-label="סוג הדיווח"></div>
+            <textarea class="text-field" id="set-report-text" rows="4" maxlength="3500" aria-label="תיאור התקלה"
+              placeholder="למשל: בשחרית של היום מופיע קטע שלא אמור להיאמר"></textarea>
+          </div>
+          <div class="settings-row toggle-row">
+            <div class="settings-row-text">
+              <div class="settings-row-title">לצרף פרטי מצב</div>
+              <div class="settings-row-subtitle">גרסה, תאריך, תפילה, נוסח, עיר והקטע שעל המסך</div>
+            </div>
+            <button class="switch on" id="set-report-diag" type="button" role="switch" aria-checked="true" aria-label="לצרף פרטי מצב"></button>
+          </div>
+          <div class="settings-row stacked">
+            <button class="set-action" id="set-report-send" type="button">שליחת דיווח</button>
+            <div class="settings-row-subtitle" id="set-report-note">לפני השליחה אוצריא מציגה את כל הנוסח ואת כתובת החזרה לאישור. צילום מסך אינו נתמך עדיין.</div>
+          </div>
+        </div>
+      </section>
+
       <div class="set-note">התוספות מזוהות אוטומטית לפי התאריך, הזמנים והפרופיל. סידור חול (שחרית/מנחה/מעריב) + תוספות וברכות.</div>
     </div>
   </aside>

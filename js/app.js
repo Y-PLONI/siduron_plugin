@@ -29,6 +29,8 @@
     themeFont: '',              // Otzaria's typography.fontFamily (captured from theme)
     themeFontSize: 0,           // Otzaria's typography.fontSize — seeds the size on first run only
     platform: '',               // host OS (from plugin.boot): windows|linux|macos|android|ios
+    pluginVersion: '',          // from plugin.boot (payload.plugin.version) — for the report
+    appVersion: '',             // Otzaria's version (payload.app.version) — for the report
     permissions: null,          // granted permissions (from plugin.boot), or null when unknown
     service: null,              // current service id
     extra: null,                // current extra id (within the תוספות view)
@@ -1390,6 +1392,7 @@
       tn.classList.toggle('warn', STATE.teamim && (!tOk || failed.length > 0 || STATE.nusach !== 'ashkenaz'));
     }
     var fv = document.getElementById('fs-val'); if (fv) fv.textContent = String(STATE.fontSize);
+    buildReportCard();
   }
   function setToggle(id, on, onChange) {
     var el = document.getElementById(id); if (!el) return;
@@ -1524,6 +1527,108 @@
     } else {
       call('ui.showError', { message: shortcutErrorMessage(err) });
     }
+  }
+
+  /* ────────────── דיווח על תקלה (feedback.report) ────────────── */
+  // Otzaria 0.9.97+, no permission: the host shows its own dialog with the full
+  // text and the reply address, and sends it to otzaria.org, which forwards it
+  // to the plugin's developer ('sent' / 'queued' offline / 'cancelled'). The SDK
+  // carries text only (≤ 5000 chars) — no screenshot or attachment — so the
+  // state a screenshot would show is described in words instead.
+  var REPORT_TYPES = [['bug', 'תקלה'], ['content', 'טעות בנוסח'], ['other', 'אחר']];
+  var REPORT_MAX = 5000;
+  var reportType = 'bug', reportDiag = true, reportBusy = false;
+  function labelOf(list, id) {
+    for (var i = 0; i < list.length; i++) if ((list[i].id || list[i][0]) === id) return list[i].he || list[i][1];
+    return id;
+  }
+  // The section heading the reader is looking at: the last one above the top of the reader.
+  function visibleSection() {
+    var sc = document.getElementById('reader-scroll');
+    var heads = document.querySelectorAll('#content .s-section');
+    if (!sc || !heads.length) return '';
+    var top = sc.getBoundingClientRect().top + 8, found = heads[0];
+    for (var i = 0; i < heads.length; i++) {
+      if (heads[i].getBoundingClientRect().top <= top) found = heads[i]; else break;
+    }
+    return found.textContent.trim();
+  }
+  function hebrewDate(df) {
+    try { return df && df.hd ? df.hd.renderGematriya(true) : ''; } catch (e) { return ''; }
+  }
+  // What a screenshot would have shown, in plain words (no personal data beyond
+  // the city chosen in Otzaria — and the user sees all of it before sending).
+  function reportDiagnostics() {
+    var now = new Date(), svc = serviceById(STATE.service);
+    function p2(n) { return (n < 10 ? '0' : '') + n; }
+    var view = svc ? svc.he : '—';
+    if (STATE.service === 'extras' && STATE.extra && window.SiduronExtras) {
+      var list = window.SiduronExtras.list();
+      for (var i = 0; i < list.length; i++) if (list[i].id === STATE.extra) view += ' · ' + list[i].title;
+    }
+    var nusach = labelOf(NUSACHIM, STATE.nusach) + (STATE.nusach === 'edot_mizrach' ? ' (' + labelOf(EM_VERSIONS, STATE.emVersion) + ')' : '');
+    var flags = (STATE.dayFlags && STATE.dayFlags.flags || []).filter(function (f) { return !/^(gender_|day_|with_minyan|in_israel|not_in_israel)/.test(f); });
+    var lines = [
+      '— פרטי מצב (נוספו אוטומטית) —',
+      'סידורון ' + (STATE.pluginVersion || '?') + ' · אוצריא ' + (STATE.appVersion || '?') + ' · ' + (STATE.platform || '?'),
+      'שעון המערכת: ' + localIso(now) + ' ' + p2(now.getHours()) + ':' + p2(now.getMinutes()) +
+        (STATE.customDate ? ' · יום שנבחר ידנית: ' + STATE.customDate : ''),
+      'היום ההלכתי: ' + hebrewDate(STATE.dayFlags) + (STATE.date ? ' (' + localIso(STATE.date) + ')' : '') +
+        (STATE.dayAdvanced ? ' · אחרי השקיעה' : '') +
+        (STATE.service === 'maariv' && STATE.maarivDate ? ' · ערבית של ' + hebrewDate(STATE.maarivFlags) : ''),
+      'תפילה: ' + view + ' · נוסח: ' + nusach + ' · ' + (STATE.gender === 'female' ? 'מתפללת' : 'מתפלל') +
+        ' · ' + (STATE.withMinyan ? 'במניין' : 'ביחידות'),
+      'מיקום: ' + (locationLabel() || 'לא ידוע') + ' · ' + (STATE.isInIsrael ? 'ארץ ישראל' : 'חו״ל'),
+      'הקטע על המסך: ' + (visibleSection() || '—'),
+      'דגלים: ' + flags.join(' '),
+      'תצוגה: שם ה׳ ' + STATE.divineName + ' · גופן ' + STATE.fontSize + ' · רוחב ' + STATE.textWidth +
+        (STATE.teamim ? ' · טעמים' : ''),
+    ];
+    return lines.join('\n');
+  }
+  function reportDetails(text) {
+    var diag = reportDiag ? '\n\n' + reportDiagnostics() : '';
+    var room = REPORT_MAX - diag.length;
+    return (text.length > room ? text.slice(0, room - 1) + '…' : text) + diag;
+  }
+  function reportErrorMessage(err) {
+    var msg = rpcErrorText(err), cat = errCategory(err);
+    if (cat === 'unsupported' || /unknown_method|unknown method|unknown action|not implemented/i.test(msg)) {
+      return 'הגרסה של אוצריא אצלכם אינה תומכת עדיין בדיווח מתוך תוסף. עדכנו את אוצריא ונסו שוב.' + errDetail(msg);
+    }
+    if (/invalid_params/.test(msg)) return 'כתבו בקצרה מה קרה, ונסו שוב.';
+    return 'הדיווח לא נשלח.' + errDetail(msg);
+  }
+  async function sendReport() {
+    var field = document.getElementById('set-report-text'), btn = document.getElementById('set-report-send');
+    var text = field ? field.value.trim() : '';
+    if (!text) {
+      if (field) field.focus();
+      call('ui.showWarning', { message: 'כתבו בקצרה מה קרה — למשל באיזו תפילה ובאיזה קטע.' });
+      return;
+    }
+    if (reportBusy) return;
+    reportBusy = true;
+    if (btn) btn.disabled = true;
+    // Not via call(): its null hides why a report failed.
+    var out = await callWithError('feedback.report', { details: reportDetails(text), reportType: reportType });
+    reportBusy = false;
+    if (btn) btn.disabled = false;
+    if (out.error) { call('ui.showError', { message: reportErrorMessage(out.error) }); return; }
+    if (out.data === 'cancelled') return;                 // closed in the host's dialog — keep the draft
+    if (field) field.value = '';
+    call('ui.showSuccess', { message: out.data === 'queued'
+      ? 'הדיווח נשמר, ויישלח כשיהיה חיבור לרשת. תודה!'
+      : 'הדיווח נשלח. תודה!' });
+  }
+  function buildReportCard() {
+    var card = document.getElementById('card-report');
+    if (card) card.hidden = !hasOtzaria();
+    if (!card || card.hidden) return;
+    buildSegment('set-report-type', REPORT_TYPES, reportType, function (v) { reportType = v; buildReportCard(); });
+    setToggle('set-report-diag', reportDiag, function (v) { reportDiag = v; });
+    var btn = document.getElementById('set-report-send');
+    if (btn) btn.onclick = sendReport;
   }
 
   /* ────────────── כיוון תפילה (תוסף נפרד) ────────────── */
@@ -1948,6 +2053,8 @@
   if (typeof window.Otzaria !== 'undefined' && window.Otzaria.on) {
     window.Otzaria.on('plugin.boot', function (payload) {
       if (payload && payload.app && payload.app.platform) STATE.platform = payload.app.platform;
+      if (payload && payload.app && typeof payload.app.version === 'string') STATE.appVersion = payload.app.version;
+      if (payload && payload.plugin && typeof payload.plugin.version === 'string') STATE.pluginVersion = payload.plugin.version;
       if (payload && Array.isArray(payload.permissions)) setGrantedPermissions(payload.permissions);
       restoredView = parseRestoreState(payload && payload.restore);
       applyTheme(payload && payload.theme);
@@ -2010,6 +2117,9 @@
       yomtovServiceKey: yomtovServiceKey,
       pickServiceByTime: pickServiceByTime,
       shortcutErrorMessage: shortcutErrorMessage,
+      reportDiagnostics: reportDiagnostics,
+      reportDetails: reportDetails,
+      reportErrorMessage: reportErrorMessage,
       kivunErrorMessage: kivunErrorMessage,
       updateKivunButton: updateKivunButton,
       maarivNightLabel: maarivNightLabel,
