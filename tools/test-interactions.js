@@ -6,7 +6,7 @@
 const path = require('path');
 const fs = require('fs');
 const ROOT = path.resolve(__dirname, '..');
-const { JSDOM } = require(path.join(ROOT, 'references/hebcal-build/node_modules/jsdom'));
+const { JSDOM } = require('./lib/jsdom');
 
 const dom = new JSDOM(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'),
   { runScripts: 'dangerously', url: 'file://' + ROOT + '/index.html' });

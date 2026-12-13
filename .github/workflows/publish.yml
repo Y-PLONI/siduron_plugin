@@ -39,6 +39,17 @@ jobs:
       - name: בדיקת עדכניות מקטעי הנתונים
         run: node tools/split-data.js --check
 
+      # אותן בדיקות כמו ב-test.yml: גרסה שבדיקה בה נכשלת אינה נארזת ואינה מתפרסמת.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: בדיקות (npm test)
+        run: |
+          npm ci
+          npm test
+
       # Action רשמי של אוצריא: ולידציה, קיפול ל-.otzplugin, ופרסום לחנות.
       # מקטעי הנתונים כבר מקומפלים ומוכנסים ל-git; הבדיקה למעלה מונעת פרסום עותק מיושן.
       - name: ולידציה, קיפול ופרסום

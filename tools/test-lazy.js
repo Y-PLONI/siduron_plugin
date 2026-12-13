@@ -25,7 +25,7 @@ const vm = require('vm');
 const { spawnSync } = require('child_process');
 const { pathToFileURL } = require('url');
 const ROOT = path.resolve(__dirname, '..');
-const { JSDOM, VirtualConsole } = require(path.join(ROOT, 'references/hebcal-build/node_modules/jsdom'));
+const { JSDOM, VirtualConsole } = require('./lib/jsdom');
 
 let pass = 0, fail = 0;
 function check(name, cond, extra) {

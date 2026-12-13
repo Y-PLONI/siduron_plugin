@@ -59,10 +59,19 @@ node tools/split-data.js     # → data/catalog.js + data/chunks/** — חובה
 
 ## בדיקות
 
+הרצה אחת של הכול, מ-checkout נקי (כך גם ב-CI — `.github/workflows/test.yml` בכל pull request ודחיפה ל-master, ו-workflow הפרסום לפני האריזה):
+
+```bash
+npm ci      # תלויות פיתוח בלבד (jsdom, לפי package-lock.json); לא נכנסות לחבילה
+npm test    # tools/run-tests.js: כל הסוויטות + split-data --check; קוד יציאה 1 בכשל
+```
+
+`node tools/run-tests.js logic dom` מריץ רק את הסוויטות שצוינו. כל סוויטה גם רצה לבד:
+
 ```bash
 node tools/test-logic.js         # רגרסיות הלכתיות: חנוכה, טל ומטר, אבינו מלכנו, הושענות, סליחות
-node tools/test-calendar.js      # flags על תאריכים מייצגים
-node tools/test-assemble.js      # הרכבה מקצה-לקצה
+node tools/test-calendar.js      # flags על תאריכים מייצגים (מחייב: + חייב / − אסור)
+node tools/test-assemble.js      # הרכבה מקצה-לקצה (תבניות smart-siddur: עומר, fallback, "סידור חכם")
 node tools/test-fuzz.js          # שנתיים × 3 נוסחים × 4 שירותים × א"י/חו"ל (17,520 הרכבות)
 node tools/test-extras.js        # תוספות: רינדור בכל נוסח + תנאים (יעלה-ויבוא/על-הנסים)
 node tools/test-dom.js           # טעינת התוסף המלא ב-jsdom (ללא אוצריא)

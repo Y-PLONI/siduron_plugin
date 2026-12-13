@@ -1,0 +1,31 @@
+name: בדיקות
+
+# כל הבדיקות (npm test → tools/run-tests.js: 13 סוויטות + split-data --check)
+# מ-checkout נקי, בכל pull request ובכל דחיפה ל-master. workflow הפרסום מריץ
+# את אותן בדיקות לפני האריזה, כך שגרסה שבדיקה בה נכשלת אינה מתפרסמת.
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: התקנת תלויות פיתוח (jsdom, לפי package-lock.json)
+        run: npm ci
+
+      - name: הרצת כל הבדיקות
+        run: npm test

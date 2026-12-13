@@ -5,13 +5,13 @@
  *   - another day can be picked by hand; it is clearly marked and never saved
  *   - "today" moves on by itself (liveStale) at שקיעה / midnight / עלות השחר
  *
- * Run: node tools/test-today.js   (needs references/hebcal-build/node_modules/jsdom)
+ * Run: node tools/test-today.js   (jsdom: `npm ci`, see tools/lib/jsdom.js)
  */
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
-const { JSDOM } = require(path.join(ROOT, 'references/hebcal-build/node_modules/jsdom'));
+const { JSDOM } = require('./lib/jsdom');
 
 let pass = 0, fail = 0;
 function check(label, ok, extra) {

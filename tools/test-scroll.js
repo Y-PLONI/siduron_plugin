@@ -10,14 +10,14 @@
  *   - elastic overscroll past the end (macOS) does not toggle the header;
  *   - text barely longer than the header's height: the header stays expanded;
  *   - ordinary reading still works: down collapses, up expands, the top expands.
- * Run: node tools/test-scroll.js   (needs references/hebcal-build/node_modules/jsdom)
+ * Run: node tools/test-scroll.js   (jsdom: `npm ci`, see tools/lib/jsdom.js)
  */
 'use strict';
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
 const ROOT = path.resolve(__dirname, '..');
-const { JSDOM, VirtualConsole } = require(path.join(ROOT, 'references/hebcal-build/node_modules/jsdom'));
+const { JSDOM, VirtualConsole } = require('./lib/jsdom');
 
 let pass = 0, fail = 0;
 function check(name, cond, extra) {
