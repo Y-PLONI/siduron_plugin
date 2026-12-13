@@ -282,6 +282,19 @@ setTimeout(async function () {
       check('restore: ' + label + ' → normal open', r.service === base.service && r.errs === 0, JSON.stringify(r));
     }
 
+    // Location fallback: calendar.getCities unavailable → data/locations.js (generated
+    // from Otzaria's own list) still knows the diaspora cities added there.
+    for (const [city, country] of [['ברוקלין', 'ארצות הברית'], ['אנטוורפן', 'בלגיה'], ['מאנסי', 'ארצות הברית']]) {
+      const loc = await bootWith(undefined, m => (m === 'calendar.getCities' ? new Error('x') : undefined) ||
+        (m === 'settings.get' ? city : undefined));
+      check('location fallback without calendar.getCities: ' + city + ' → חו"ל (' + country + ')',
+        loc.city === city && loc.country === country && loc.inIsrael === false, JSON.stringify(loc));
+    }
+    const host = await bootWith(undefined, (m, p) => m === 'calendar.getCities'
+      ? [{ name: 'ברוקלין', country: 'ארצות הברית', inIsrael: false, lat: 40.6, lng: -73.9, elevation: 0, timezone: 'America/New_York' }]
+      : (m === 'settings.get' && p.key === 'key-selected-city' ? 'ברוקלין' : undefined));
+    check('location from the host (calendar.getCities): its own inIsrael wins', host.inIsrael === false && host.country === 'ארצות הברית', JSON.stringify(host));
+
     // Stored settings: valid values load, anything unexpected keeps the default.
     const stored = obj => (m, p) => (m === 'storage.get' && p && p.key in obj ? obj[p.key] : undefined);
     const dflt = await bootWith(undefined, stored({}));
